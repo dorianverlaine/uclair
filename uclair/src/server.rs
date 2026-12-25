@@ -367,6 +367,7 @@ async fn accept_loop(
             },
             None => None,
         };
+        let conn_local = stream.local_addr().unwrap_or(state.local_addr);
         let _ = stream.set_nodelay(true);
         let state = Arc::clone(&state);
         let tls_acceptor = tls_acceptor.clone();
@@ -375,7 +376,11 @@ async fn accept_loop(
             let _permit = conn_permit;
             let service = service_fn(move |req: Request<Incoming>| {
                 let state = Arc::clone(&state);
-                async move { Ok::<_, std::convert::Infallible>(handle_request(req, &state, peer).await) }
+                async move {
+                    Ok::<_, std::convert::Infallible>(
+                        handle_request(req, &state, peer, conn_local).await,
+                    )
+                }
             });
             let builder = AutoBuilder::new(TokioExecutor::new());
             if let Some(acceptor) = tls_acceptor {
@@ -426,9 +431,12 @@ async fn handle_request(
     req: Request<Incoming>,
     state: &ListenerState,
     peer: SocketAddr,
+    conn_local: SocketAddr,
 ) -> Response<RespBody> {
-    // 🛡️ Match `uhttpd/client.c:rfc1918_filter_check`.
-    if state.rfc1918_filter && is_rfc1918_ip(peer.ip()) && !is_rfc1918_ip(state.local_addr.ip()) {
+    // 🛡️ Match `uhttpd/client.c:rfc1918_filter_check`: inspect the accepted
+    // socket's real local IP (`conn_local`), NOT the wildcard bind address
+    // (`0.0.0.0` / `[::]`), otherwise LAN clients are falsely rejected.
+    if state.rfc1918_filter && is_rfc1918_ip(peer.ip()) && !is_rfc1918_ip(conn_local.ip()) {
         return text_response(
             StatusCode::FORBIDDEN,
             "Rejected request from RFC1918 IP to public server address\n",
@@ -543,7 +551,7 @@ async fn handle_request(
             query: &query,
             headers: &headers,
             peer,
-            local: state.local_addr,
+            local: conn_local,
             is_tls: state.is_tls,
             body: collected,
         };
@@ -925,6 +933,7 @@ mod tests {
         async fn hit(
             state: Arc<ListenerState>,
             peer: SocketAddr,
+            conn_local: SocketAddr,
             req_bytes: &'static [u8],
         ) -> String {
             let listener = bind_tcp_listener("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -934,7 +943,9 @@ mod tests {
                 let service = service_fn(move |req: Request<Incoming>| {
                     let st = Arc::clone(&state);
                     async move {
-                        Ok::<_, std::convert::Infallible>(handle_request(req, &st, peer).await)
+                        Ok::<_, std::convert::Infallible>(
+                            handle_request(req, &st, peer, conn_local).await,
+                        )
                     }
                 });
                 let _ = AutoBuilder::new(TokioExecutor::new())
@@ -963,6 +974,7 @@ mod tests {
         let resp = hit(
             redirect_state,
             "127.0.0.1:50000".parse().unwrap(),
+            "127.0.0.1:80".parse().unwrap(),
             b"GET /cgi-bin/luci?x=1 HTTP/1.1\r\nHost: router.lan:8080\r\nConnection: close\r\n\r\n",
         )
         .await;
@@ -981,16 +993,27 @@ mod tests {
             cgi_permits: None,
             redirect_https_port: None,
             rfc1918_filter: true,
-            local_addr: "203.0.113.10:80".parse().unwrap(),
+            local_addr: "0.0.0.0:80".parse().unwrap(),
             is_tls: false,
         });
         let resp = hit(
-            filter_state,
+            Arc::clone(&filter_state),
             "192.168.1.50:50000".parse().unwrap(),
+            "203.0.113.10:80".parse().unwrap(),
             b"GET / HTTP/1.1\r\nHost: router.example\r\nConnection: close\r\n\r\n",
         )
         .await;
         assert!(resp.starts_with("HTTP/1.1 403 "), "{resp}");
+
+        // Wildcard 0.0.0.0 listener must ALLOW RFC1918 peer -> RFC1918 accepted socket.
+        let resp = hit(
+            filter_state,
+            "192.168.1.50:50000".parse().unwrap(),
+            "192.168.1.1:80".parse().unwrap(),
+            b"GET /nonexistent-lan-check HTTP/1.1\r\nHost: router.lan\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 404 "), "{resp}");
     }
 
     #[cfg(unix)]
@@ -1037,9 +1060,14 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let srv = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.unwrap();
+            let conn_local = stream.local_addr().unwrap_or(state.local_addr);
             let service = service_fn(move |req: Request<Incoming>| {
                 let st = Arc::clone(&state);
-                async move { Ok::<_, std::convert::Infallible>(handle_request(req, &st, peer).await) }
+                async move {
+                    Ok::<_, std::convert::Infallible>(
+                        handle_request(req, &st, peer, conn_local).await,
+                    )
+                }
             });
             let _ = AutoBuilder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(stream), service)
