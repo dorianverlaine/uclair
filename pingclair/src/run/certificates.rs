@@ -98,10 +98,18 @@ pub(super) fn prepare(
         }
         for name in names {
             if name.is_empty() || name == "_" {
-                tracing::warn!(
-                    "Skipping manual TLS certificate for wildcard/unnamed server '{}'",
-                    name
-                );
+                if let Some(default_sni) = tls.default_sni.as_deref().filter(|s| !s.is_empty()) {
+                    manual_certs.push((
+                        default_sni.to_string(),
+                        cert_path.clone(),
+                        key_path.clone(),
+                    ));
+                } else {
+                    tracing::warn!(
+                        "Skipping manual TLS certificate for wildcard/unnamed server '{}'",
+                        name
+                    );
+                }
                 continue;
             }
             manual_certs.push((name.clone(), cert_path.clone(), key_path.clone()));

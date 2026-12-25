@@ -123,7 +123,7 @@ pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<PingclairConfig
 
         if !section.listen_http.is_empty() {
             servers.push(ServerConfig {
-                name: Some(format!("{base_name}-http")),
+                name: Some("_".to_string()),
                 listen: section.listen_http.clone(),
                 routes: vec![static_route.clone()],
                 ..Default::default()
@@ -142,7 +142,7 @@ pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<PingclairConfig
                 )
             })?;
             servers.push(ServerConfig {
-                name: Some(format!("{base_name}-https")),
+                name: Some("_".to_string()),
                 listen: section.listen_https.clone(),
                 tls: Some(TlsConfig {
                     auto: false,
@@ -165,6 +165,8 @@ pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<PingclairConfig
     Ok(PingclairConfig {
         global: GlobalConfig {
             auto_https: AutoHttpsMode::Off,
+            worker_threads: Some(1),
+            upstream_keepalive_pool_size: Some(16),
             ..Default::default()
         },
         servers,

@@ -41,11 +41,14 @@ impl DynamicCertResolver {
 
 impl ResolvesServerCert for DynamicCertResolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let name = client_hello
-            .server_name()
-            .filter(|s| !s.is_empty())
-            .or(self.default_sni.as_deref())?;
-        self.tls_manager.resolve_cert_sync(name)
+        if let Some(sni) = client_hello.server_name().filter(|s| !s.is_empty())
+            && let Some(cert) = self.tls_manager.resolve_cert_sync(sni)
+        {
+            return Some(cert);
+        }
+        self.default_sni
+            .as_deref()
+            .and_then(|fallback| self.tls_manager.resolve_cert_sync(fallback))
     }
 }
 

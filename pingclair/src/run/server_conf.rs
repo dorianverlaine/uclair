@@ -121,7 +121,7 @@ pub(super) fn build(config: &pingclair_core::config::PingclairConfig) -> (Server
 pub(super) fn effective_worker_threads(global: &pingclair_core::config::GlobalConfig) -> usize {
     global.worker_threads.unwrap_or_else(|| {
         std::thread::available_parallelism()
-            .map(|n| n.get())
+            .map(|n| n.get().min(2))
             .unwrap_or(1)
     })
 }
