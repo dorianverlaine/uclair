@@ -73,6 +73,15 @@ dd if=/dev/zero bs=65536 count=32 2>/dev/null
 SH
 chmod 755 /www/cgi-bin/stream-test.sh
 
+# Add a dedicated ucode_prefix script (NO executable under /www) to exercise UcodeBridge directly.
+cat > /tmp/ucode-echo.uc << "UC"
+global.handle_request = function(env) {
+    let body = uhttpd.recv(4096) ?? "";
+    uhttpd.send("Status: 200 OK\r\nContent-Type: text/plain\r\n\r\n");
+    uhttpd.send("BRIDGE:" + (env.REQUEST_METHOD ?? "") + ":" + (env.PATH_INFO ?? "") + ":" + body);
+};
+UC
+
 /sbin/ubusd -s /var/run/ubus/ubus.sock &
 sleep 1
 /sbin/rpcd -s /var/run/ubus/ubus.sock -t 30 &
@@ -116,6 +125,8 @@ config uhttpd main
     option key /etc/uhttpd.key
     option home /www
     option cgi_prefix /cgi-bin
+    list ucode_prefix "/ucode-echo=/tmp/ucode-echo.uc"
+    list ucode_prefix "/ucode-luci=/usr/share/ucode/luci/uhttpd.uc"
     list lua_prefix "/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua"
     option ubus_prefix /ubus
     option ubus_socket /var/run/ubus/ubus.sock
@@ -222,6 +233,14 @@ EXPECTED_SHA="$(python3 -c 'import hashlib; print(hashlib.sha256(bytes(2097152))
 ACTUAL_SHA="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${STREAM_FILE}")"
 [[ "${ACTUAL_SHA}" == "${EXPECTED_SHA}" ]]
 echo "   stream-test.sh: ${STREAM_LEN} bytes, sha256 verified"
+
+echo "🧪 Checking UcodeBridge (uhttpd.recv / uhttpd.send) directly..."
+BRIDGE_OUT="$(curl --noproxy '*' -sf -d 'hello-bridge' http://127.0.0.1:18080/ucode-echo/sub)"
+[[ "${BRIDGE_OUT}" == "BRIDGE:POST:/sub:hello-bridge" ]]
+UCODE_LUCI_CODE="$(curl --noproxy '*' -s -o "${TMP_DIR}/ucode-luci.html" -w '%{http_code}' http://127.0.0.1:18080/ucode-luci)"
+echo "   /ucode-echo: ${BRIDGE_OUT} | /ucode-luci: HTTP ${UCODE_LUCI_CODE} ($(wc -c < "${TMP_DIR}/ucode-luci.html" | tr -d ' ') B)"
+[[ "${UCODE_LUCI_CODE}" == "403" ]]
+grep -q "luci_password" "${TMP_DIR}/ucode-luci.html"
 
 echo "🧪 Checking /ubus parity, GHSA-788h dedup, login, batch, UCI read/write/revert, and logout..."
 UCLAIR_LIST="$(curl --noproxy '*' -sf -H 'Content-Type: application/json' \

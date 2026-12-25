@@ -5,7 +5,7 @@
 //! file request dispatcher.
 
 use crate::certs::{DynamicCertResolver, site_names, validate_tls_certificate_sources};
-use crate::cgi::{self, CgiConfig, CgiRequestMeta};
+use crate::cgi::{self, CgiConfig, CgiRequestMeta, MAX_CGI_REQUEST_BODY_BYTES};
 use crate::ubus::{MAX_UBUS_POST_BYTES, UbusConfig, UbusHandler};
 use crate::uci::ListenerPolicy;
 use bytes::Bytes;
@@ -68,8 +68,6 @@ impl futures_core::Stream for StreamingFileBody {
     }
 }
 
-/// 📏 Ceiling on buffered CGI request bodies (16 MiB, covering LuCI firmware/backup uploads).
-const MAX_CGI_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Listen backlog matching standard HTTP server defaults.
 const LISTEN_BACKLOG: u32 = 1024;
 
@@ -348,6 +346,9 @@ async fn accept_loop(
     tls_acceptor: Option<TlsAcceptor>,
     conn_permits: Option<Arc<Semaphore>>,
 ) {
+    let tcp_nodelay = std::env::var("UCLAIR_TCP_NODELAY")
+        .map(|v| !matches!(v.as_str(), "0" | "false" | "off"))
+        .unwrap_or(true);
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(conn) => conn,
@@ -368,7 +369,7 @@ async fn accept_loop(
             None => None,
         };
         let conn_local = stream.local_addr().unwrap_or(state.local_addr);
-        let _ = stream.set_nodelay(true);
+        let _ = stream.set_nodelay(tcp_nodelay);
         let state = Arc::clone(&state);
         let tls_acceptor = tls_acceptor.clone();
 
@@ -518,9 +519,9 @@ async fn handle_request(
     if let Some(cgi_cfg) = &state.cgi
         && let Some(resolved) = cgi_cfg.resolve(req.uri().path())
     {
-        // 🛡️ Acquire the `max_requests` CGI slot BEFORE buffering the 16 MiB
-        // request body so concurrent uploads cannot exhaust router memory, and
-        // transfer it into the response stream so it stays held until EOF.
+        // 🛡️ Acquire the `max_requests` CGI slot BEFORE spawning the child, and
+        // reject oversize declared `Content-Length` immediately. The incoming
+        // HTTP body streams directly into child `stdin` (no 16 MiB buffering!).
         let cgi_permit = match &state.cgi_permits {
             Some(sem) => match Arc::clone(sem).try_acquire_owned() {
                 Ok(permit) => Some(permit),
@@ -536,15 +537,14 @@ async fn handle_request(
 
         let query = req.uri().query().unwrap_or("").to_string();
         let headers = req.headers().clone();
-        let collected = match Limited::new(req.into_body(), MAX_CGI_REQUEST_BODY_BYTES)
-            .collect()
-            .await
+        if headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .is_some_and(|cl| cl > MAX_CGI_REQUEST_BODY_BYTES)
         {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-                return text_response(StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n");
-            }
-        };
+            return text_response(StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n");
+        }
 
         let meta = CgiRequestMeta {
             method: &method,
@@ -554,7 +554,8 @@ async fn handle_request(
             peer,
             local: conn_local,
             is_tls: state.is_tls,
-            body: collected,
+            body: req.into_body(),
+            max_body_bytes: MAX_CGI_REQUEST_BODY_BYTES,
         };
         return match cgi::execute(&resolved, meta, cgi_cfg.script_timeout, cgi_permit).await {
             Ok(resp) => {

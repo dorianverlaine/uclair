@@ -91,8 +91,9 @@ Observed HTTP forms in uhttpd's module:
 
 - `POST /ubus`: JSON-RPC 2.0 request object; methods `list` and `call`.
   `call` takes `[session_id, object, method, data]`; `list` takes object paths.
-- `POST /ubus/call/<object>/<method>` and `GET /ubus/list[/<path>]` are also
-  routed by the module. `GET /ubus/subscribe/<path>` provides an event stream.
+- `POST /ubus/call/<object>` and `GET /ubus/list[/<path>]` are also
+  routed by the module. `GET /ubus/subscribe/<path>` (SSE event streaming) is
+  **not implemented yet** and intentionally returns `404 Not Found`.
 - `Authorization: Bearer <sid>` selects the session; the default session is
   `00000000000000000000000000000000`.
 - CORS `OPTIONS` handling is part of the module.

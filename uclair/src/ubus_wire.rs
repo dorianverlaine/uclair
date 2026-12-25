@@ -1011,4 +1011,73 @@ mod tests {
         server.await.unwrap();
         let _ = std::fs::remove_file(&sock_path);
     }
+
+    /// 🛡️ Deterministic adversarial fuzz pass over the zero-`unsafe` TLV parser:
+    /// exercises thousands of truncated, corrupted, oversized-length, invalid-UTF-8,
+    /// and deeply nested inputs to prove decoders never panic or overflow.
+    #[test]
+    fn wire_decoders_never_panic_on_mutated_and_adversarial_inputs() {
+        // Seed corpus: valid encoded message + valid signature + edge-length headers.
+        let valid_msg = encode_invoke_request(
+            1,
+            7,
+            "exec",
+            &serde_json::from_value(json!({
+                "cmd": "/bin/true",
+                "args": ["-a", 1, true, null, { "nested": "ok" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let corpus: &[&[u8]] = &[
+            &[],
+            &[0xff],
+            &[0x80, 0x00, 0x00, 0x04],
+            &[0x82, 0x00, 0x00, 0x08, 0xff, 0xff, b'a', 0],
+            &[0x03, 0xff, 0xff, 0xff],
+            &[0x02, 0x00, 0x00, 0x04],
+            &valid_msg[8..],
+        ];
+
+        // 1. Every prefix truncation of every seed must cleanly return Ok or Err.
+        for seed in corpus {
+            for len in 0..=seed.len() {
+                let slice = &seed[..len];
+                let _ = iter_blob_attrs(slice);
+                let _ = decode_blobmsg_table(slice);
+                let _ = decode_signature(slice);
+            }
+        }
+
+        // 2. Deterministic xorshift64 mutations across 2,000 adversarial buffers.
+        let mut rng: u64 = 0x5eed_cafe_1225_2026;
+        let mut next = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        for _ in 0..2_000 {
+            let base = corpus[(next() as usize) % corpus.len()];
+            let mut buf = if base.is_empty() || (next() & 3) == 0 {
+                let len = (next() as usize) % 96;
+                (0..len).map(|_| (next() & 0xff) as u8).collect::<Vec<_>>()
+            } else {
+                base.to_vec()
+            };
+            let flips = 1 + ((next() as usize) % 6);
+            if !buf.is_empty() {
+                for _ in 0..flips {
+                    let idx = (next() as usize) % buf.len();
+                    buf[idx] ^= (next() & 0xff) as u8;
+                }
+            }
+            let _ = iter_blob_attrs(&buf);
+            let _ = decode_blobmsg_table(&buf);
+            let _ = decode_signature(&buf);
+            let _ = parse_status_code(&buf);
+        }
+    }
 }

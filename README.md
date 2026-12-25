@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![OpenWrt 25.12.1 E2E](https://img.shields.io/badge/OpenWrt%2025.12.1%20E2E-byte--for--byte%20LuCI-brightgreen.svg)](scripts/test-openwrt-e2e.sh)
-[![Security](https://img.shields.io/badge/GHSA--788h--w5m4--j5xv-immune%20(zero%20unsafe)-ff69b4.svg)](uclair/src/ubus.rs)
+[![Security](https://img.shields.io/badge/GHSA--788h--w5m4--j5xv-hardened%20parser%20(memory--safe)-ff69b4.svg)](uclair/src/ubus.rs)
 
 *🎅 Ho ho ho — written on **Christmas Day (Dec 25, 2026 PST)** because nothing says holiday spirit like evicting a 2013 C bug from your router with Rust. 🎁*
 
@@ -40,13 +40,20 @@ ripped out Pingora, ACME, H3, L4, and the 43k-line Caddyfile compiler, bolted on
   OpenSSL, zero BoringSSL, zero `aws-lc-sys`!
 - 📦 **Battle-tested `uclair-static`** — Range, ETag, LRU cache, cached `gzip`
   compression!
-- 🐚 **Streaming RFC 3875 CGI/1.1 + `ucode_prefix`** — bounded 16 KiB chunks,
-  scrubbed env, `kill_on_drop`, `max_requests` permit held until EOF!
+- 🐚 **Full-duplex streaming RFC 3875 CGI/1.1 + `ucode_prefix`** — streams
+  HTTP request bodies straight into child `stdin` (cumulative 16 MiB cap, zero
+  48 MiB buffering OOM risk on 31 MB routers!) and streams `stdout` back in
+  bounded 16 KiB chunks, with scrubbed env, `kill_on_drop`, `DOCUMENT_ROOT`,
+  `{%` template auto-detection in `UcodeBridge`, and `max_requests` permit
+  held until EOF!
 - 🛡️ **Zero-`unsafe` `/ubus` JSON-RPC 2.0 + pure-Rust `ubusd` wire client** —
-  64 KiB body cap, JSON nesting depth cap (16), batch cap (16), `list` path cap
-  (64) + deduplication, incremental 1 MiB response ceiling, anti-spoofing
-  `ubus_rpc_session` rejection, fail-closed `rpcd` ACL check (`-32002`), and
-  concurrency limit (`16`)!
+  designed to eliminate the `GHSA-788h-w5m4-j5xv` bug class (never claiming
+  "unhackable"!): 64 KiB body cap, JSON nesting depth cap (16), batch cap (16),
+  `list` path cap (64) + deduplication, incremental 1 MiB response ceiling,
+  anti-spoofing `ubus_rpc_session` rejection, fail-closed `rpcd` ACL check
+  (`-32002`), concurrency limit (`16`), and a deterministic 2,000-iteration
+  adversarial TLV fuzz test in `ubus_wire.rs`. *(Note: `GET /ubus/subscribe/<path>`
+  SSE event streaming is **not yet implemented** and returns `404`.)*
 
 ## 📊 Real Hardware Numbers (`AX3000T-AP`, `aarch64_cortex-a53`, kernel `6.18.55`)
 
@@ -86,13 +93,23 @@ inside `openwrt-armsr:25.12.1` anyway? **Absolutely yes.**
 | Post-torture `VmRSS` | **`2.82 MiB`** (`2,888` kB) | `1.21 MiB` (`1,244` kB) | +1.6 MiB |
 | Peak `VmHWM` (at `c=200`) | `11.17 MiB` (`11,440` kB) | `2.34 MiB` (`2,396` kB) | +8.8 MiB |
 
-> 🤓 **Honest footnote because we love real data:** why did `uhttpd` get
-> stuck around ~45 ms on tiny replies (`index.html` & `/ubus`)? Classic
-> **Nagle + Linux 40 ms delayed ACK**! `uclair` sets `TCP_NODELAY`, serves
-> hot assets from memory, and STILL pulled `10,583 req/s` on `/ubus` while
-> opening a **brand-new Unix socket per RPC** so a timed-out call can never
-> corrupt another caller's state. And at `c=32`, `MAX_CONCURRENT_RPCS = 16`
-> kicked in cleanly with `503`s instead of letting memory explode. 💥
+### Controlled `TCP_NODELAY` Check (`uclair` `1` vs `0` vs `uhttpd`)
+
+We checked whether `TCP_NODELAY` alone explained the gap using
+`UCLAIR_TCP_NODELAY=0` vs `1` inside the same OpenWrt 25.12.1 container:
+
+| Scenario | `uclair` (`TCP_NODELAY=1`) | `uclair` (`TCP_NODELAY=0`) | `uhttpd` (default) |
+| --- | ---: | ---: | ---: |
+| `index.html` (`664 B`, `c=64`, 5s) | **`45,610 req/s`** (`33.35 ms`) | **`43,722 req/s`** (`35.91 ms`) | `1,254 req/s` (`56.34 ms`) |
+| `/ubus POST list` (`c=16`, 0 errors) | **`9,806 req/s`** (`1.62 ms`) | **`11,069 req/s`** (`1.45 ms`) | `356 req/s` (`44.74 ms`) |
+
+> 🤓 **Actual root cause:** turning `TCP_NODELAY` **off** barely moved `uclair`
+> at all! `hyper` coalesces HTTP headers + body into one write, whereas
+> `uhttpd`'s `ustream` performs separate writes for headers, chunk framing, and
+> body — triggering Linux's 40 ms delayed ACK on `uhttpd`, not on `uclair`.
+> And `uclair` still opens a **brand-new Unix socket per `/ubus` RPC** so a
+> timed-out call can never corrupt another caller's state; at `c=32`,
+> `MAX_CONCURRENT_RPCS = 16` cleanly sheds overload with `503`s. 💥
 
 ## 🛠️ Build & Run
 
@@ -120,7 +137,9 @@ scripts/test-openwrt-e2e.sh /path/to/uclair-aarch64-musl
 It spins up real `ubusd`, `rpcd`, `ucode`, LuCI, and `uhttpd` in a 4.8 MB
 official OpenWrt container and checks EC P-256 HTTPS, `307` redirects,
 byte-for-byte LuCI HTML parity, HTTP/HTTPS form login + logout, a SHA-256
-verified 2 MiB streamed CGI download, `GHSA-788h-w5m4-j5xv` deduplication,
+verified 2 MiB streamed CGI download, direct **`UcodeBridge`** execution
+(both a custom `uhttpd.recv`/`uhttpd.send` handler and real
+`/usr/share/ucode/luci/uhttpd.uc`), `GHSA-788h-w5m4-j5xv` deduplication,
 batch JSON-RPC, UCI staging, and `rpcd` ACL enforcement. 🧪
 
 ## 🗺️ Roadmap

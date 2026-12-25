@@ -253,6 +253,8 @@ impl UbusHandler {
                 );
             }
         } else {
+            // Note: `GET /ubus/subscribe/<path>` (SSE event streaming) is not
+            // yet implemented in uclair and intentionally returns 404.
             return UbusHttpResponse {
                 status: StatusCode::NOT_FOUND,
                 headers: resp_headers,

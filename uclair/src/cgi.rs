@@ -15,11 +15,14 @@
 use bytes::Bytes;
 use futures_core::Stream;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header};
-use hyper::body::Frame;
+use http_body_util::BodyExt as _;
+use hyper::body::{Body, Frame};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
@@ -188,6 +191,8 @@ pub(crate) struct ResolvedCgi {
     pub(crate) path_info: String,
 }
 
+/// 📏 Default ceiling on streamed CGI request bodies (16 MiB, covering LuCI uploads).
+pub(crate) const MAX_CGI_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// 📏 Streaming chunk size for CGI `stdout` (16 KiB keeps memory bounded on routers).
 const CGI_STREAM_CHUNK_BYTES: usize = 16 * 1024;
 
@@ -210,6 +215,7 @@ pub(crate) struct CgiBodyStream {
     deadline: Option<Pin<Box<Sleep>>>,
     _permit: Option<OwnedSemaphorePermit>,
     stdin_task: Option<tokio::task::JoinHandle<()>>,
+    overflowed: Arc<AtomicBool>,
     done: bool,
 }
 
@@ -231,6 +237,15 @@ impl Stream for CgiBodyStream {
         let this = self.get_mut();
         if this.done {
             return Poll::Ready(None);
+        }
+        if this.overflowed.load(Ordering::Acquire) {
+            this.done = true;
+            this.stdout.take();
+            this.child.take();
+            return Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "CGI request body exceeded size limit",
+            ))));
         }
         if let Some(sleep) = &mut this.deadline
             && sleep.as_mut().poll(cx).is_ready()
@@ -278,8 +293,8 @@ impl Stream for CgiBodyStream {
     }
 }
 
-/// 🧾 Request metadata passed into CGI execution.
-pub(crate) struct CgiRequestMeta<'a> {
+/// 🧾 Request metadata passed into CGI execution (streaming body, zero full buffering).
+pub(crate) struct CgiRequestMeta<'a, B> {
     pub(crate) method: &'a Method,
     pub(crate) version: Version,
     pub(crate) query: &'a str,
@@ -287,32 +302,60 @@ pub(crate) struct CgiRequestMeta<'a> {
     pub(crate) peer: SocketAddr,
     pub(crate) local: SocketAddr,
     pub(crate) is_tls: bool,
-    pub(crate) body: Bytes,
+    pub(crate) body: B,
+    pub(crate) max_body_bytes: usize,
 }
 
-/// 🌉 Minimal `ucode` shim supplying `uhttpd.recv` / `uhttpd.send` globals on
-/// top of stdin/stdout for `/usr/share/ucode/luci/uhttpd.uc`.
+/// 🌉 `ucode` shim supplying `uhttpd.recv` / `uhttpd.send` globals on top of
+/// stdin/stdout for `/usr/share/ucode/luci/uhttpd.uc` (auto-detecting `{%`
+/// template mode vs raw script mode, and honoring `CONTENT_LENGTH` when set).
 const UCODE_UHTTPD_SHIM: &str = r#"
-import { stdin, stdout } from 'fs';
+import { stdin, stdout, readfile } from 'fs';
+const input_bufsize = 4096;
+let input_available = (getenv('CONTENT_LENGTH') != null) ? +getenv('CONTENT_LENGTH') : null;
 global.uhttpd = {
-    recv: function(len) { return stdin.read(len || 4096); },
+    recv: function(len) {
+        if (input_available === 0) {
+            stdin.close();
+            return null;
+        }
+        let max_len = (input_available != null)
+            ? min(input_available, len ?? input_bufsize, input_bufsize)
+            : min(len ?? input_bufsize, input_bufsize);
+        let chunk = stdin.read(max_len);
+        if (chunk == null) {
+            input_available = 0;
+            stdin.close();
+        } else if (input_available != null) {
+            input_available -= length(chunk);
+        }
+        return chunk;
+    },
     send: function(data) { return stdout.write(data); },
 };
 let script = ARGV[0];
-include(script);
+let src = readfile(script) ?? '';
+let raw_mode = (substr(ltrim(src), 0, 2) != '{%');
+let fn = loadfile(script, { raw_mode });
+fn();
 if (type(global.handle_request) == 'function') {
     global.handle_request(getenv());
 }
 "#;
 
-/// 🐚 Executes a resolved CGI script or `ucode` bridge, parses its bounded
-/// header block, and returns a streaming response holding `permit` until EOF.
-pub(crate) async fn execute(
+/// 🐚 Executes a resolved CGI script or `ucode` bridge, streaming the HTTP
+/// request body straight into child `stdin` with backpressure and a cumulative
+/// byte limit (never buffering up to 16 MiB per request on small routers).
+pub(crate) async fn execute<B>(
     resolved: &ResolvedCgi,
-    req: CgiRequestMeta<'_>,
+    req: CgiRequestMeta<'_, B>,
     timeout: Option<Duration>,
     permit: Option<OwnedSemaphorePermit>,
-) -> Result<CgiResponse, (StatusCode, &'static str)> {
+) -> Result<CgiResponse, (StatusCode, &'static str)>
+where
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Send + 'static,
+{
     let mut cmd = match &resolved.kind {
         CgiKind::Executable(path) => {
             let mut c = Command::new(path);
@@ -368,13 +411,16 @@ pub(crate) async fn execute(
     {
         cmd.env("CONTENT_TYPE", ct);
     }
-    if !req.body.is_empty() {
-        cmd.env("CONTENT_LENGTH", req.body.len().to_string());
-    } else if let Some(cl) = req
+    if let Some(cl) = req
         .headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
     {
+        if let Ok(parsed_len) = cl.trim().parse::<usize>()
+            && parsed_len > req.max_body_bytes
+        {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n"));
+        }
         cmd.env("CONTENT_LENGTH", cl);
     }
 
@@ -430,14 +476,38 @@ pub(crate) async fn execute(
         .take()
         .ok_or((StatusCode::BAD_GATEWAY, "502 Bad Gateway\n"))?;
 
-    let body = req.body;
+    let mut body = req.body;
+    let max_body_bytes = req.max_body_bytes;
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let overflow_flag = Arc::clone(&overflowed);
     let stdin_task = tokio::spawn(async move {
-        if let Some(mut stdin) = child_stdin.take() {
-            if !body.is_empty() {
-                let _ = stdin.write_all(&body).await;
+        let Some(mut stdin) = child_stdin.take() else {
+            return;
+        };
+        let mut written = 0usize;
+        while let Some(frame_res) = body.frame().await {
+            let Ok(frame) = frame_res else {
+                break;
+            };
+            if let Ok(data) = frame.into_data() {
+                if data.is_empty() {
+                    continue;
+                }
+                match written.checked_add(data.len()) {
+                    Some(next) if next <= max_body_bytes => written = next,
+                    _ => {
+                        // 🛡️ Stop feeding the child immediately and signal 413.
+                        overflow_flag.store(true, Ordering::Release);
+                        drop(stdin);
+                        return;
+                    }
+                }
+                if stdin.write_all(&data).await.is_err() {
+                    break;
+                }
             }
-            let _ = stdin.shutdown().await;
         }
+        let _ = stdin.shutdown().await;
     });
 
     let deadline_at = timeout.map(|limit| Instant::now() + limit);
@@ -447,6 +517,10 @@ pub(crate) async fn execute(
     let mut header_buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let (header_end, body_start) = loop {
+        if overflowed.load(Ordering::Acquire) {
+            stdin_task.abort();
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n"));
+        }
         if let Some(delim) = find_header_delimiter(&header_buf) {
             break delim;
         }
@@ -470,6 +544,9 @@ pub(crate) async fn execute(
         match read_res {
             Ok(0) => {
                 stdin_task.abort();
+                if overflowed.load(Ordering::Acquire) {
+                    return Err((StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n"));
+                }
                 return Err((
                     StatusCode::BAD_GATEWAY,
                     "502 Bad Gateway (malformed CGI headers)\n",
@@ -481,6 +558,9 @@ pub(crate) async fn execute(
             }
             Err(_) => {
                 stdin_task.abort();
+                if overflowed.load(Ordering::Acquire) {
+                    return Err((StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n"));
+                }
                 return Err((StatusCode::BAD_GATEWAY, "502 Bad Gateway\n"));
             }
         }
@@ -509,6 +589,7 @@ pub(crate) async fn execute(
             deadline: deadline_at.map(|at| Box::pin(tokio::time::sleep_until(at))),
             _permit: permit,
             stdin_task: Some(stdin_task),
+            overflowed,
             done: false,
         },
     })
@@ -729,7 +810,8 @@ mod tests {
                 peer: "192.168.1.50:54321".parse().unwrap(),
                 local: "192.168.1.1:80".parse().unwrap(),
                 is_tls: false,
-                body: Bytes::from_static(b"payload-123"),
+                body: http_body_util::Full::new(Bytes::from_static(b"payload-123")),
+                max_body_bytes: MAX_CGI_REQUEST_BODY_BYTES,
             },
             cfg.script_timeout,
             Some(permit),
@@ -747,6 +829,36 @@ mod tests {
             "M=POST Q=a=1&b=2 P=/extra/path H=ok B=payload-123"
         );
 
+        // Streamed upload exceeding `max_body_bytes` (without Content-Length) must fail closed.
+        let overflow_resp = execute(
+            &resolved,
+            CgiRequestMeta {
+                method: &Method::POST,
+                version: Version::HTTP_11,
+                query: "",
+                headers: &headers,
+                peer: "192.168.1.50:54321".parse().unwrap(),
+                local: "192.168.1.1:80".parse().unwrap(),
+                is_tls: false,
+                body: http_body_util::Full::new(Bytes::from(vec![b'x'; 256])),
+                max_body_bytes: 64,
+            },
+            cfg.script_timeout,
+            None,
+        )
+        .await;
+        match overflow_resp {
+            Err((status, _)) => assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE),
+            Ok(resp) => {
+                use http_body_util::{BodyExt, StreamBody};
+                let collected = StreamBody::new(resp.body).collect().await;
+                assert!(
+                    collected.is_err(),
+                    "oversized streamed upload must error before completion"
+                );
+            }
+        }
+
         // `script_timeout: None` (UCI `script_timeout '0'`) disables timeout.
         let resp_no_timeout = execute(
             &resolved,
@@ -758,7 +870,8 @@ mod tests {
                 peer: "192.168.1.50:54321".parse().unwrap(),
                 local: "192.168.1.1:80".parse().unwrap(),
                 is_tls: false,
-                body: Bytes::new(),
+                body: http_body_util::Full::new(Bytes::new()),
+                max_body_bytes: MAX_CGI_REQUEST_BODY_BYTES,
             },
             None,
             None,
@@ -804,7 +917,8 @@ mod tests {
                 peer: "127.0.0.1:12345".parse().unwrap(),
                 local: "127.0.0.1:80".parse().unwrap(),
                 is_tls: false,
-                body: Bytes::new(),
+                body: http_body_util::Full::new(Bytes::new()),
+                max_body_bytes: MAX_CGI_REQUEST_BODY_BYTES,
             },
             cfg.script_timeout,
             None,
