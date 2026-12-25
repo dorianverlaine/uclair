@@ -8,12 +8,9 @@
 use crate::config::{
     BasicAuthAlgorithm, BasicAuthCredential, ConfigText, HandlerConfig, HandlerElement,
 };
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use base64::Engine as _;
-use bcrypt::HashParts;
 use bytes::Bytes;
 use http::StatusCode;
-use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
 /// 🔐 The maximum bcrypt work factor accepted from configuration.
@@ -483,34 +480,18 @@ pub async fn verify_basic_auth_async(
     .unwrap_or(false)
 }
 
-/// 🧮 Returns a bcrypt hash's declared cost when its syntax is valid.
-pub fn bcrypt_hash_cost(hash: &str) -> Option<u32> {
-    HashParts::from_str(hash).ok().map(|parts| parts.get_cost())
+/// 🧮 bcrypt has been removed from Petitclair for OpenWrt size.
+pub fn bcrypt_hash_cost(_hash: &str) -> Option<u32> {
+    None
 }
 
-/// 🧮 Whether `hash` is a valid argon2id PHC string this server can verify.
-///
-/// The check is structural on purpose: parsing the parameters is cheap, and
-/// deriving a key just to test validity would spend the hash's memory budget
-/// at configuration load. Verification itself parses again and runs Argon2.
-pub fn argon2id_hash_valid(hash: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(hash) else {
-        return false;
-    };
-    // 📏 Argon2id version 0x13 (19) is the version every current generator
-    // emits, including Caddy's; an older version would fail at verification
-    // time, so it is refused here instead.
-    parsed.algorithm.as_str() == "argon2id" && parsed.version == Some(19)
+/// 🧮 argon2id has been removed from Petitclair for OpenWrt size.
+pub fn argon2id_hash_valid(_hash: &str) -> bool {
+    false
 }
 
-/// 🔒 Verifies one plaintext password against an argon2id PHC hash.
-fn verify_argon2id(password: &str, hash: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(hash) else {
-        return false;
-    };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
+fn verify_argon2id(_password: &str, _hash: &str) -> bool {
+    false
 }
 
 /// 🔎 Parses the Basic scheme and its base64-encoded `user:password` payload.
@@ -544,14 +525,7 @@ fn verify_basic_auth_pair(user: &str, password: &str, credentials: &[BasicAuthCr
         let user_ok = constant_time_eq(user.as_bytes(), credential.username.as_bytes());
         let password_ok = user_ok
             && match credential.algorithm {
-                // 🛡️ The cost ceiling is enforced here too, at the last line
-                // before a hash is spent, so a configuration that slipped
-                // past validation cannot burn minutes per attempt.
-                BasicAuthAlgorithm::Bcrypt => {
-                    bcrypt_hash_cost(&credential.password)
-                        .is_some_and(|cost| cost <= MAX_BCRYPT_COST)
-                        && bcrypt::verify(password, &credential.password).unwrap_or(false)
-                }
+                BasicAuthAlgorithm::Bcrypt => false,
                 BasicAuthAlgorithm::Argon2id => verify_argon2id(password, &credential.password),
             };
         if user_ok && password_ok {

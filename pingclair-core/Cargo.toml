@@ -10,17 +10,13 @@ description = "Core library for Pingclair web server"
 
 [dependencies]
 ipnet.workspace = true
-idna.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 bytes.workspace = true
 http.workspace = true
-bcrypt.workspace = true
-argon2 = "0.6"
 
 # Router
 regex = "1"

@@ -198,38 +198,6 @@ pub(crate) enum Commands {
         adapter: Option<config::ConfigAdapter>,
     },
 
-    /// Hash a password for basic_auth (bcrypt)
-    #[command(name = "hash-password")]
-    HashPassword {
-        /// Password to hash; read from stdin if omitted
-        #[arg(short, long)]
-        plaintext: Option<String>,
-
-        /// Hashing algorithm: `bcrypt` (default) or `argon2id`
-        #[arg(long, default_value = "bcrypt")]
-        algorithm: String,
-
-        /// bcrypt cost (4..=31); default 14
-        #[arg(long)]
-        bcrypt_cost: Option<u32>,
-
-        /// argon2id time cost (iterations); default 1
-        #[arg(long)]
-        argon2id_time: Option<u32>,
-
-        /// argon2id memory cost in KiB; default 65536
-        #[arg(long)]
-        argon2id_memory: Option<u32>,
-
-        /// argon2id parallelism (threads); default 4
-        #[arg(long)]
-        argon2id_threads: Option<u32>,
-
-        /// argon2id output key length in bytes; default 32
-        #[arg(long)]
-        argon2id_keylen: Option<usize>,
-    },
-
     /// Show version information
     Version,
 }

@@ -32,9 +32,11 @@ impl ConfigLoader {
         serde_json::from_str(content).map_err(|e| Error::Config(format!("Invalid JSON: {e}")))
     }
 
-    /// Parse TOML configuration
-    pub fn from_toml(content: &str) -> Result<PingclairConfig> {
-        toml::from_str(content).map_err(|e| Error::Config(format!("Invalid TOML: {e}")))
+    /// Parse TOML configuration (removed for OpenWrt size).
+    pub fn from_toml(_content: &str) -> Result<PingclairConfig> {
+        Err(Error::Config(
+            "TOML configuration has been removed from Petitclair".to_string(),
+        ))
     }
 
     /// Pingclairfile sources are compiled by the `pingclair-config` crate,

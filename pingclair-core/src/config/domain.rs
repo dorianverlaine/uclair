@@ -9,7 +9,6 @@
 //! tables, client-auth policies, and ACME/DNS-01 aligned without adding IDNA
 //! work to request or handshake hot paths.
 
-use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};
 use std::net::IpAddr;
 
 use super::is_catch_all_site_name;
@@ -86,16 +85,14 @@ pub fn normalize_domain_host(raw: &str) -> Result<String, InvalidDomainName> {
         ));
     }
 
-    let ascii = Uts46::new()
-        .to_ascii(
-            without_root_dot.as_bytes(),
-            AsciiDenyList::URL,
-            Hyphens::CheckFirstLast,
-            DnsLength::Verify,
-        )
-        .map_err(|_| InvalidDomainName::new(raw, "malformed IDNA or DNS label"))?;
+    if !without_root_dot.is_ascii() {
+        return Err(InvalidDomainName::new(
+            raw,
+            "non-ASCII IDNA hostnames are not supported in Petitclair",
+        ));
+    }
 
-    let normalized = ascii.into_owned();
+    let normalized = without_root_dot.to_ascii_lowercase();
     if !is_valid_ascii_dns_host(&normalized, true) {
         return Err(InvalidDomainName::new(
             raw,
