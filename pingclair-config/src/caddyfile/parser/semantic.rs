@@ -322,18 +322,6 @@ impl SemanticAnalyzer {
     }
 
     fn validate(&self, ast: &Ast) -> SemanticResult<()> {
-        // Validate global config
-        if let Some(global) = &ast.global {
-            // Check for valid protocol combinations
-            let has_h3 = global.inner.protocols.contains(&Protocol::H3);
-            let has_h1_or_h2 = global.inner.protocols.contains(&Protocol::H1)
-                || global.inner.protocols.contains(&Protocol::H2);
-
-            if has_h3 && !has_h1_or_h2 {
-                // H3 alone is valid but might want to warn
-            }
-        }
-
         // Validate servers
         for server_node in &ast.servers {
             let server = &server_node.inner;

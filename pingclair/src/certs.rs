@@ -3,16 +3,13 @@
 
 //! 🔐 Everything the binary itself knows about certificates.
 //!
-//! Three jobs that look unrelated until you notice they answer the same
-//! question — *which certificate does this name get, and when* — for the three
+//! Two jobs that look unrelated until you notice they answer the same
+//! question — *which certificate does this name get, and when* — for the two
 //! moments the process has to answer it:
 //!
 //! - **At an H1/H2 handshake.** [`DynamicCertResolver`] is BoringSSL's SNI
 //!   callback. It runs inside the handshake, so it caches the parsed
 //!   `X509`/`PKey` objects rather than re-parsing PEM for every connection.
-//! - **At an H3 handshake.** QUIC does not go through that callback at all, so
-//!   [`refresh_h3_cert_table`] pushes certificates into the table `quiche`
-//!   reads instead. It uses `peek_pem`, which never triggers issuance.
 //! - **Before any handshake.** [`eager_issuance_domains`] picks the names worth
 //!   asking a CA about at startup, so the first visitor is not the one who pays
 //!   for the ACME round trip.
@@ -80,7 +77,7 @@ pub(crate) struct DynamicCertResolver {
     /// allocating — the branch that reaches it is already the slow one for the
     /// client, and there is no reason to make it slower for the server.
     default_sni: Option<Arc<str>>,
-    /// 🔐 The versioned handshake policy shared with routing and HTTP/3.
+    /// 🔐 The versioned handshake policy shared with routing.
     ///
     /// `None` only for standalone resolver tests. Production listeners all
     /// carry the handle so a handshake records the same generation its
@@ -542,30 +539,6 @@ pub(crate) fn validate_acme_ca_roots(
     Ok(())
 }
 
-/// 🚫 Collects the site names that asked to stay off HTTP/3.
-///
-/// A QUIC listener belongs to a port, not to a site, and it keeps serving every
-/// other name on that port — so the refusal has to be per name. The names land
-/// in the HTTP/3 certificate table, where a handshake for one of them finds no
-/// certificate: the client falls back to TCP instead of reaching a site that
-/// never asked to be served over QUIC.
-///
-/// Reads the same name fields as every other listener list, because a JSON
-/// document may carry hostnames in `names` while `name` stays the label.
-pub(crate) fn h3_excluded_domains(config: &pingclair_core::config::PingclairConfig) -> Vec<String> {
-    config
-        .servers
-        .iter()
-        .filter(|server| server.tls.as_ref().is_some_and(|tls| !tls.http3))
-        .flat_map(|server| {
-            let mut names = server.names.clone();
-            names.extend(server.name.clone());
-            names
-        })
-        .filter(|name| !name.is_empty() && name != "_" && name != "*" && !name.starts_with(':'))
-        .collect()
-}
-
 /// 🚀 Collects the hostnames that need eager ACME issuance at startup.
 ///
 /// 🃏 Wildcards are included, because a wildcard site now orders the wildcard
@@ -615,8 +588,8 @@ pub(crate) fn site_renewal_windows(
 /// `name` and all of its addresses in `names`; a JSON document may instead
 /// carry a listener label in `name` and the hostnames in `names`. Reading
 /// `name` alone is how the second address of a two-name site went without a
-/// certificate: no internal leaf, no manual pair, and no entry in the HTTP/3
-/// table, so its handshakes were refused (#202).
+/// certificate: no internal leaf, no manual pair, and no table entry, so its
+/// handshakes were refused (#202).
 pub(crate) fn site_names(server: &pingclair_core::config::ServerConfig) -> &[String] {
     if server.names.is_empty() {
         server.name.as_slice()
@@ -625,118 +598,9 @@ pub(crate) fn site_names(server: &pingclair_core::config::ServerConfig) -> &[Str
     }
 }
 
-/// 🌐 The names whose certificates seed the HTTP/3 table: every hostname of
-/// every site, without the catch-all spellings, which name no certificate.
-pub(crate) fn h3_certificate_domains(
-    config: &pingclair_core::config::PingclairConfig,
-) -> Vec<String> {
-    config
-        .servers
-        .iter()
-        .flat_map(site_names)
-        .filter(|name| !name.is_empty() && *name != "_" && *name != "*" && !name.starts_with(':'))
-        .cloned()
-        .collect()
-}
-
-/// Populate the HTTP/3 SNI certificate table from the TLS manager.
-///
-/// Uses `peek_pem`, which only returns certificates that already exist
-/// (manual certs and previously issued ACME certs) and never triggers an
-/// ACME issuance — issuance stays on the lazy HTTP/1.1 handshake path.
-/// Called once at startup and then periodically, so renewed certificates
-/// reach new QUIC handshakes without a restart.
-pub(crate) async fn refresh_h3_cert_table(
-    table: &pingclair_proxy::quic::CertTable,
-    tls_manager: &TlsManager,
-    domains: &[String],
-) {
-    for domain in domains {
-        if let Some((cert_pem, key_pem)) = tls_manager.peek_pem(domain).await
-            && let Err(e) = table.upsert_pem(domain, &cert_pem, &key_pem)
-        {
-            tracing::warn!("⚠️ H3: skipping certificate for {}: {}", domain, e);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 🚫 Only a site that said `http3 off` is excluded, and the catch-all
-    /// spellings are not names at all.
-    ///
-    /// The default is the point: while the per-site flag defaulted to false,
-    /// "did not say" and "turned it off" were the same value, which is why the
-    /// option did nothing. A site that says nothing keeps HTTP/3.
-    #[test]
-    fn h3_exclusions_name_only_the_sites_that_opted_out() {
-        use pingclair_core::config::{ServerConfig, TlsConfig};
-
-        let site = |name: &str, tls: Option<TlsConfig>| ServerConfig {
-            name: Some(name.to_string()),
-            tls,
-            ..Default::default()
-        };
-
-        let config = pingclair_core::config::PingclairConfig {
-            servers: vec![
-                // 🌐 Said nothing: keeps HTTP/3.
-                site("kept.example", Some(TlsConfig::default())),
-                // 🚫 Turned it off.
-                site(
-                    "opted-out.example",
-                    Some(TlsConfig {
-                        http3: false,
-                        ..Default::default()
-                    }),
-                ),
-                // ✅ Turned it on explicitly.
-                site(
-                    "explicit.example",
-                    Some(TlsConfig {
-                        http3: true,
-                        ..Default::default()
-                    }),
-                ),
-                // 🕳️ No TLS block at all: nothing to exclude.
-                site("plain.example", None),
-                // 🚫 A catch-all is routing, not a name.
-                site(
-                    "_",
-                    Some(TlsConfig {
-                        http3: false,
-                        ..Default::default()
-                    }),
-                ),
-            ],
-            ..Default::default()
-        };
-
-        assert_eq!(h3_excluded_domains(&config), vec!["opted-out.example"]);
-        assert!(
-            TlsConfig::default().http3,
-            "the per-site default has to be on, or an unmentioned site is indistinguishable from one that opted out"
-        );
-    }
-
-    /// 🏠 The HTTP/3 table is seeded with every address of a site, not the
-    /// first one only. `*.wild.test, wild.test` used to seed the wildcard
-    /// alone, so a QUIC handshake for `wild.test` found no certificate (#202).
-    #[test]
-    fn h3_certificate_domains_name_every_address_of_a_site() {
-        let config = pingclair_config::compile(
-            "*.wild.test, wild.test {\n\ttls internal\n\trespond \"ok\"\n}\n\
-             single.test {\n\ttls internal\n\trespond \"ok\"\n}\n",
-        )
-        .unwrap();
-
-        assert_eq!(
-            h3_certificate_domains(&config),
-            ["*.wild.test", "wild.test", "single.test"]
-        );
-    }
 
     /// 🚀 Only `tls auto` hostnames qualify for eager issuance; internal and
     /// manual sites are excluded, and a wildcard site is included as itself.
@@ -1002,7 +866,7 @@ mod tests {
     #[test]
     fn validate_tls_certificate_sources_refuses_tls_listener_without_issuer() {
         let no_issuer_dsl = pingclair_config::compile(
-            "{\n auto_https off\n}\napp.example.test {\n tls {\n http3 off\n }\n respond \"x\"\n}\n",
+            "{\n auto_https off\n}\napp.example.test {\n tls {\n default_sni app.example.test\n }\n respond \"x\"\n}\n",
         )
         .expect("compiles");
         let error = validate_tls_certificate_sources(&no_issuer_dsl)

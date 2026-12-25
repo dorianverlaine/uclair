@@ -6,18 +6,16 @@
 //! Every address is bound here once, synchronously, before Pingora binds it
 //! for real, so a port another process holds stops startup with the address
 //! in the message instead of leaving a process that listens on nothing. The
-//! same pass attaches TLS (with mutual TLS when a site demands it), binds the
-//! HTTP/3 UDP socket next to its TCP twin, and starts the PROXY-protocol
-//! ingress for addresses that require the header.
+//! same pass attaches TLS (with mutual TLS when a site demands it) and starts
+//! the PROXY-protocol ingress for addresses that require the header.
 
-use super::http3::BoundH3Port;
 use crate::certs::DynamicCertResolver;
 use crate::listen::reserve_private_listener_address;
 use crate::runtime_listeners::PreparedListenerPolicy;
 use parking_lot::RwLock;
 use pingclair_proxy::server::PingclairProxy;
 use pingora_core::listeners::tls::TlsSettings;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// 🛡️ What the listener phase reads, all of it decided by earlier phases.
@@ -28,18 +26,11 @@ pub(super) struct ListenerInputs<'a> {
     pub(super) prepared_listener_policies: &'a HashMap<String, PreparedListenerPolicy>,
     pub(super) tls_manager: &'a Arc<pingclair_tls::manager::TlsManager>,
     pub(super) blocked_client_networks: &'a [ipnet::IpNet],
-    pub(super) http3_globally_enabled: bool,
-    /// 🧭 Options an addressed `servers <address> { … }` block set, so a
-    /// listener can be opted out of HTTP/3 (or into it) on its own.
-    pub(super) listener_options: &'a BTreeMap<String, pingclair_core::config::ListenerOptions>,
-    pub(super) h3_excluded_domains: &'a [String],
     pub(super) bg_handle: &'a tokio::runtime::Handle,
 }
 
 /// 🛡️ What the listener phase leaves for the rest of startup.
 pub(super) struct BoundListeners {
-    /// 🌐 The UDP sockets bound for HTTP/3, one per HTTPS address.
-    pub(super) https_ports: Vec<BoundH3Port>,
     /// 🔓 Private loopback addresses held for PROXY-protocol listeners until
     /// immediately before Pingora binds them.
     pub(super) private_listener_reservations: Vec<std::net::TcpListener>,
@@ -57,9 +48,6 @@ pub(super) fn register(
         prepared_listener_policies,
         tls_manager,
         blocked_client_networks,
-        http3_globally_enabled,
-        listener_options,
-        h3_excluded_domains,
         bg_handle,
     } = inputs;
     // 🛡️ One filter for every listener, built from networks parsed once.
@@ -68,7 +56,6 @@ pub(super) fn register(
             blocked_client_networks.to_vec(),
         ))
     });
-    let mut https_ports: Vec<BoundH3Port> = Vec::new();
     let mut private_listener_reservations = Vec::new();
     {
         let proxies_guard = port_proxies.read();
@@ -149,9 +136,8 @@ pub(super) fn register(
                 .map_err(|error| anyhow::anyhow!("failed to bind {addr}: {error}"))?;
             drop(probe);
 
-            // 🔐 Explicit TLS configuration supports HTTPS and H3 on non-standard ports.
+            // 🔐 Explicit TLS configuration supports HTTPS on non-standard ports.
             let mut tls_enabled = false;
-            let mut http3_enabled = false;
 
             if is_https {
                 // 🔐 Enable dynamic certificates and advertise HTTP/2 plus HTTP/1.1 over ALPN.
@@ -204,56 +190,6 @@ pub(super) fn register(
                         tracing::error!("❌ Failed to create TlsSettings for {}: {}", addr, e);
                     }
                 }
-
-                // Enable HTTP/3 for HTTPS ports when the global switch is on:
-                // advertise Alt-Svc on this listener and queue the port for
-                // a QUIC socket.
-                //
-                // 🪪 A listener demanding a client certificate starts HTTP/3
-                // like any other: `quic.rs` installs the same compiled policy
-                // through its own BoringSSL context, and enforces the same
-                // SNI-against-`:authority` rule. Suppressing HTTP/3 here was
-                // the fail-closed answer while that was not true.
-                //
-                // 🚫 The UDP socket is bound here, synchronously and next to
-                // the TCP listener, and a failed bind stops startup. `Alt-Svc`
-                // is set only once the socket exists: it tells clients to
-                // come back over QUIC for a day, so publishing it for a port
-                // this process does not hold would send them to nothing.
-                //
-                // 📌 An address that is not a literal socket address never
-                // had HTTP/3 (the QUIC task refused it before, too); it stays
-                // a log line rather than a new reason to refuse startup.
-                // 🧭 `servers <address> { protocols h1 h2 }` takes HTTP/3 off
-                // that one listener, and `protocols … h3` puts it back on a
-                // listener the global list left off. Bound here rather than
-                // afterwards because the UDP socket — and the `Alt-Svc`
-                // advertisement that sends clients to it for a day — belong to
-                // the listener, not to the process.
-                let h3_here = pingclair_core::config::listener_options_for(listener_options, addr)
-                    .and_then(|options| options.http3)
-                    .unwrap_or(http3_globally_enabled);
-                let h3_address = h3_here
-                    .then(|| addr.parse::<std::net::SocketAddr>())
-                    .and_then(|parsed| {
-                        parsed
-                            .inspect_err(|error| {
-                                tracing::error!(
-                                    "❌ Invalid HTTP/3 listen address {}: {}",
-                                    addr,
-                                    error
-                                );
-                            })
-                            .ok()
-                    });
-                if let Some(socket_addr) = h3_address {
-                    let socket = pingclair_proxy::quic::bind_udp(socket_addr).map_err(|error| {
-                        anyhow::anyhow!("failed to bind HTTP/3 (UDP) on {addr}: {error}")
-                    })?;
-                    https_ports.push((addr.clone(), socket_addr, socket));
-                    http3_enabled = true;
-                    proxy_logic.set_alt_svc(socket_addr.port(), h3_excluded_domains);
-                }
             } else {
                 service.add_tcp(&service_address);
             }
@@ -289,10 +225,9 @@ pub(super) fn register(
 
             // Enhanced diagnostic logging for each binding
             tracing::info!(
-                "   🌐 Server listening on {} (TLS: {}, HTTP/3: {})",
+                "   🌐 Server listening on {} (TLS: {})",
                 addr,
-                if tls_enabled { "enabled" } else { "disabled" },
-                if http3_enabled { "enabled" } else { "disabled" }
+                if tls_enabled { "enabled" } else { "disabled" }
             );
 
             server.add_service(service);
@@ -300,7 +235,6 @@ pub(super) fn register(
     }
 
     Ok(BoundListeners {
-        https_ports,
         private_listener_reservations,
     })
 }

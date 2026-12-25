@@ -13,13 +13,9 @@
 //!    sends HTTP/2 `GOAWAY` on open connections so clients retry elsewhere.
 //! 3. **Let running requests finish**, for at most `grace_period`. The wait
 //!    ends as soon as the last one does, so an idle server exits at once.
-//! 4. **Close every HTTP/3 connection still open**, cutting what the grace
-//!    period did not cover. TCP needs no step here because the kernel closes
-//!    those sockets at exit; a QUIC client hears nothing unless this process
-//!    tells it, and otherwise waits out its idle timeout (#211).
-//! 5. **Flush the access log, then the tracing queue**, because
+//! 4. **Flush the access log, then the tracing queue**, because
 //!    `std::process::exit` runs no destructors and would lose both.
-//! 6. **Exit.**
+//! 5. **Exit.**
 //!
 //! Before this module, step 3 did not happen: the signal handler went
 //! straight to step 4 and exited about a quarter of a second after SIGTERM,
@@ -221,11 +217,8 @@ pub(crate) async fn drain_then_exit(
             running
         );
     }
-    // 📣 Pingora's broadcast reached only the transports it owns; the drain
-    // tells the HTTP/3 server to send `GOAWAY`, waits for the running
-    // requests, and then has every QUIC connection still open send its close,
-    // because a QUIC client is not told when a process exits and would wait
-    // out its idle timeout instead.
+    // 📣 Pingora's broadcast reached only the transports it owns; wait for
+    // the running requests while the other transports observe the same stop.
     let stopped = pingclair_proxy::drain::stop(grace).await;
     // 🧼 The count reaches zero when the proxy has *handed* the response to
     // its transport, which is not the same as the bytes being on the wire:
@@ -246,13 +239,6 @@ pub(crate) async fn drain_then_exit(
             "⏱️ Grace period of {}s ended with {} request(s) still running; they were cut",
             grace.as_secs(),
             stopped.cut
-        );
-    }
-    if stopped.unclosed > 0 {
-        tracing::warn!(
-            "🔌 {} HTTP/3 connection(s) did not send their close in time; \
-             their clients will wait for an idle timeout",
-            stopped.unclosed
         );
     }
     shutdown_and_exit()

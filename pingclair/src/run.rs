@@ -18,16 +18,15 @@
 //! - `certificates` — the TLS store, the manager, internal and manual
 //!   certificates, and which ACME challenge proves which name.
 //! - `sites` — which site answers on which address.
-//! - `listeners` — bind-probing, TLS, the HTTP/3 UDP socket and the
-//!   PROXY-protocol ingress for each address.
-//! - `http3` — QUIC servers over the sockets `listeners` bound.
+//! - `listeners` — bind-probing, TLS and the PROXY-protocol ingress for each
+//!   address.
 //! - `admin` — the Admin API.
 //! - `reload` — the SIGUSR1 reload listener.
 //!
 //! 🛑 Shutdown lives in `crate::shutdown` and the descriptor check in
 //! `crate::fd_budget`, because neither is only a startup concern.
 
-use crate::certs::{eager_issuance_domains, h3_excluded_domains};
+use crate::certs::eager_issuance_domains;
 use crate::listen::{bind_and_fold_listeners, can_bind_automatic_http_port};
 use crate::runtime_listeners::{
     RuntimeListeners, RuntimePublisherInputs, prepare_listener_policies,
@@ -41,7 +40,6 @@ use std::time::Duration;
 
 mod admin;
 mod certificates;
-mod http3;
 mod listeners;
 #[cfg(unix)]
 pub(crate) mod reload;
@@ -192,7 +190,6 @@ pub(crate) fn run_server_with_adapter(
     // 🔐 Certificate sources are ready before any listener exists; see
     // `certificates`.
     let certificates::PreparedCertificates {
-        runtime: tls_runtime,
         manager: tls_manager,
         manual: manual_certs,
     } = certificates::prepare(&config)?;
@@ -223,10 +220,9 @@ pub(crate) fn run_server_with_adapter(
             .map(|(address, policy)| {
                 (
                     address.clone(),
-                    Arc::new(
-                        PublishedListenerPolicy::new(Arc::clone(&policy.client_auth))
-                            .with_default_sni(policy.default_sni.as_deref()),
-                    ),
+                    Arc::new(PublishedListenerPolicy::new(Arc::clone(
+                        &policy.client_auth,
+                    ))),
                 )
             })
             .collect();
@@ -260,9 +256,6 @@ pub(crate) fn run_server_with_adapter(
         tls_manager_for_tasks.start_background_issuance(eager_domains);
     });
 
-    // 🚫 Sites that asked to stay off HTTP/3; see `h3_excluded_domains`.
-    let h3_excluded_domains = h3_excluded_domains(&config);
-    let http3_globally_enabled = config.global.http3;
     // 🧭 Which listen addresses require a PROXY header, resolved once. The
     // compiler has already rejected any address two servers disagree about, so
     // membership here is the whole answer for a given socket.
@@ -326,7 +319,6 @@ pub(crate) fn run_server_with_adapter(
 
     // 🛡️ Bind-probe and register every listener; see `listeners`.
     let listeners::BoundListeners {
-        https_ports,
         private_listener_reservations,
     } = listeners::register(
         &mut server,
@@ -337,9 +329,6 @@ pub(crate) fn run_server_with_adapter(
             prepared_listener_policies: &prepared_listener_policies,
             tls_manager: &tls_manager,
             blocked_client_networks: &blocked_client_networks,
-            http3_globally_enabled,
-            listener_options: &config.global.listener_options,
-            h3_excluded_domains: &h3_excluded_domains,
             bg_handle: &bg_handle,
         },
     )?;
@@ -350,23 +339,8 @@ pub(crate) fn run_server_with_adapter(
         pool_size: server.configuration.upstream_keepalive_pool_size,
         worker_threads: server.configuration.threads,
         tcp_listeners: port_proxies.read().len(),
-        h3_ports: https_ports.len(),
         admin_listener: config.admin.as_ref().is_some_and(|admin| admin.enabled),
     });
-
-    // 🌐 Turn the bound UDP sockets into QUIC servers; see `http3`.
-    let h3_cert_table = http3::start(
-        &config,
-        http3::H3Sockets {
-            ports: https_ports,
-            blocked_networks: &blocked_client_networks,
-        },
-        &h3_excluded_domains,
-        &tls_runtime,
-        &tls_manager,
-        &port_proxies,
-        &bg_handle,
-    );
 
     #[cfg(unix)]
     let (stop_requested, stop_watch) = tokio::sync::watch::channel(false);
@@ -406,7 +380,6 @@ pub(crate) fn run_server_with_adapter(
                 },
                 port_proxies: port_proxies.clone(),
                 tls_manager: tls_manager.clone(),
-                h3_cert_table,
                 admin_policy: admin_policy.clone(),
                 listener_policies: listener_security_by_address,
                 automatic_http_available,

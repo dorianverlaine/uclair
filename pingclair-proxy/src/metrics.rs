@@ -450,31 +450,6 @@ pub static ACCEPT_ERRORS_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
     .expect("metric can be created")
 });
 
-/// 🚀 HTTP/3 connections currently open.
-pub static H3_CONNECTIONS: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "pingclair_h3_connections",
-        "HTTP/3 connections currently open",
-    )
-    .expect("metric can be created")
-});
-
-/// 🚀 HTTP/3 requests, by how the stream ended.
-///
-/// `cancelled` is the one to watch: a client abandoning a stream is normal in
-/// small numbers and, in large ones, means responses are arriving too slowly
-/// to be worth waiting for.
-pub static H3_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "pingclair_h3_requests_total",
-            "HTTP/3 requests by how the stream ended",
-        ),
-        &["outcome"],
-    )
-    .expect("metric can be created")
-});
-
 /// ☁️ Dynamic trusted-proxy feed refresh attempts, by provider and outcome.
 pub static TRUSTED_PROXY_SOURCE_REFRESHES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     IntCounterVec::new(
@@ -717,8 +692,6 @@ pub fn init() {
         let _ = REGISTRY.register(Box::new(TLS_HANDSHAKES_TOTAL.clone()));
         let _ = REGISTRY.register(Box::new(DOWNSTREAM_HANDSHAKE_FAILURES_TOTAL.clone()));
         let _ = REGISTRY.register(Box::new(ACCEPT_ERRORS_TOTAL.clone()));
-        let _ = REGISTRY.register(Box::new(H3_CONNECTIONS.clone()));
-        let _ = REGISTRY.register(Box::new(H3_REQUESTS_TOTAL.clone()));
         let _ = REGISTRY.register(Box::new(TRUSTED_PROXY_SOURCE_REFRESHES_TOTAL.clone()));
         let _ = REGISTRY.register(Box::new(TRUSTED_PROXY_SOURCE_STALE.clone()));
         let _ = REGISTRY.register(Box::new(TRUSTED_PROXY_SOURCE_RANGES.clone()));

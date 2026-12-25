@@ -223,7 +223,7 @@ fn cli_validate_and_run_refuse_tls_listener_without_certificate_source() {
         &no_issuer_dsl,
         format!(
             "{{\n    admin off\n    auto_https off\n    http_port {}\n    https_port {}\n}}\n\
-             app.example.test {{\n    tls {{\n        http3 off\n    }}\n    respond \"ok\"\n}}\n",
+             app.example.test {{\n    tls {{\n        default_sni app.example.test\n    }}\n    respond \"ok\"\n}}\n",
             super::free_port(),
             super::free_port(),
         ),

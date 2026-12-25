@@ -384,14 +384,6 @@ pub(super) fn adapt_tls_directive(d: &Directive) -> Result<TlsDirective, Adapter
                     }
                     tls.internal = true;
                 }
-                "http3" => {
-                    tls.http3 = Some(
-                        sub.args
-                            .first()
-                            .map(|s| s != "off" && s != "false")
-                            .unwrap_or(true),
-                    );
-                }
                 "default_sni" => tls.default_sni = Some(parse_default_sni(sub)?),
                 "client_auth" => tls.client_auth = Some(parse_client_auth(sub)?),
                 // 📡 The DNS-01 cluster. Every one of these implies the DNS
@@ -539,7 +531,7 @@ pub(super) fn is_tls_option(name: &str) -> bool {
 }
 
 /// 🧾 Every `tls { … }` option this crate implements.
-const SUPPORTED_TLS_OPTIONS: [&str; 21] = [
+const SUPPORTED_TLS_OPTIONS: [&str; 20] = [
     "cert",
     "key",
     "acme_email",
@@ -549,7 +541,6 @@ const SUPPORTED_TLS_OPTIONS: [&str; 21] = [
     "preferred_chains",
     "auto",
     "internal",
-    "http3",
     "default_sni",
     "client_auth",
     "dns",
@@ -1064,27 +1055,27 @@ mod dns_challenge_tests {
             r#"
             app.example.com {
                 tls {
-                    http3 off
+                    default_sni example.com
                 }
                 respond "ok"
             }
             "#,
         );
         let public_tls = public_site.servers[0].tls.as_ref().expect("tls");
-        assert!(public_tls.auto && !public_tls.internal && !public_tls.http3);
+        assert!(public_tls.auto && !public_tls.internal);
 
         let local_site = config_of(
             r#"
             localhost {
                 tls {
-                    http3 off
+                    default_sni localhost
                 }
                 respond "ok"
             }
             "#,
         );
         let local_tls = local_site.servers[0].tls.as_ref().expect("tls");
-        assert!(local_tls.internal && !local_tls.auto && !local_tls.http3);
+        assert!(local_tls.internal && !local_tls.auto);
     }
 
     /// 🚫 Contradictory internal + DNS-01 or nameless DNS-01 sites are refused.

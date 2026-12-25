@@ -754,7 +754,7 @@ mod global_tests {
     }
 
     #[test]
-    fn test_tls_internal_block_can_disable_http3() {
+    fn test_tls_http3_option_is_refused() {
         let source = r#"
             example.com {
                 listen :443
@@ -765,11 +765,8 @@ mod global_tests {
             }
         "#;
         let directives = parse(source).unwrap();
-        let ast = adapt(directives).unwrap();
-
-        let tls = ast.servers[0].inner.tls.as_ref().expect("tls directive");
-        assert!(tls.internal);
-        assert_eq!(tls.http3, Some(false));
+        let error = adapt(directives).expect_err("tls http3 was cut from the build");
+        assert!(error.to_string().contains("http3"), "{error}");
     }
 
     #[test]
@@ -813,7 +810,6 @@ mod global_tests {
                     cert /etc/ssl/cert.pem
                     key /etc/ssl/key.pem
                     acme_email admin@example.com
-                    http3
                 }
             }
         "#;
@@ -824,7 +820,6 @@ mod global_tests {
         assert_eq!(tls.cert.as_deref(), Some("/etc/ssl/cert.pem"));
         assert_eq!(tls.key.as_deref(), Some("/etc/ssl/key.pem"));
         assert_eq!(tls.acme_email.as_deref(), Some("admin@example.com"));
-        assert_eq!(tls.http3, Some(true));
     }
 
     #[test]
@@ -2510,29 +2505,15 @@ mod fail_closed_tests {
         );
     }
 
-    /// 🌐 An addressed block's `protocols` decides HTTP/3 for that listener.
+    /// 🌐 `protocols h3` is refused now that HTTP/3 is cut from the build.
     #[test]
-    fn an_addressed_servers_block_scopes_http3() {
-        let config = crate::compile(
-            "{\n    servers :8443 {\n        protocols h1 h2\n    }\n}\n\
-             :8443 {\n    respond \"ok\"\n}\n\
-             :9443 {\n    respond \"other\"\n}",
+    fn http3_protocol_is_refused() {
+        let error = crate::compile(
+            "{\n    servers {\n        protocols h1 h2 h3\n    }\n}\n\
+             example.com {\n    listen :8080\n    respond \"ok\"\n}\n",
         )
-        .expect("an addressed `protocols` must compile");
-        assert!(
-            config.global.http3,
-            "the process-wide setting is untouched by one listener's block"
-        );
-        let options = config
-            .global
-            .listener_options
-            .get(":8443")
-            .expect("the addressed block must be carried");
-        assert_eq!(options.http3, Some(false));
-        assert!(
-            !config.global.listener_options.contains_key(":9443"),
-            "a listener the operator said nothing about has no entry"
-        );
+        .expect_err("`h3` is not a protocol this build serves");
+        assert!(error.to_string().contains("h3"), "{error}");
     }
 
     /// 🛡️ An addressed block's `trusted_proxies` replaces the global list for
@@ -2564,7 +2545,7 @@ mod fail_closed_tests {
     #[test]
     fn an_addressed_servers_block_that_names_no_listener_is_refused() {
         let message = crate::compile(
-            "{\n    servers :9999 {\n        protocols h1 h2\n    }\n}\n\
+            "{\n    servers :9999 {\n        trusted_proxies static 10.0.0.0/8\n    }\n}\n\
              :8080 {\n    respond \"ok\"\n}",
         )
         .expect_err("an address no listener has must be refused")

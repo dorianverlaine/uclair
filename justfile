@@ -10,7 +10,7 @@ set positional-arguments
 rust := "1.100.1"
 
 # 💾 Where cargo actually puts build artifacts for this checkout. Asking cargo
-# instead of assuming ./target keeps the H3 recipes working when the target
+# instead of assuming ./target keeps the recipes working when the target
 # directory comes from .cargo/config.toml or CARGO_TARGET_DIR — the caches
 # AGENTS.md tells developers to keep outside the checkout.
 target-dir := `cargo metadata --format-version 1 --no-deps | jq -r .target_directory`
@@ -73,45 +73,6 @@ bench *args:
 bench-smoke:
     just bench -- --test
 
-# 🛰️ Run both HTTP/3 client matrices against a fresh release binary.
-h3:
-    cargo +{{ rust }} build --release --locked
-    PINGCLAIR_BINARY="{{ target-dir }}/release/pingclair" scripts/test-h3-22-septembre-2026-local.sh
-    PINGCLAIR_BINARY="{{ target-dir }}/release/pingclair" scripts/test-h3-cancellation-local.sh
-    PINGCLAIR_BINARY="{{ target-dir }}/release/pingclair" scripts/test-h3-client-auth-local.sh
-    PINGCLAIR_BINARY="{{ target-dir }}/release/pingclair" python3 scripts/test-h3-default-sni.py
-    # 🧯 The local-failure matrix runs the real binary with a lowered descriptor
-    # limit, which is why it cannot live in the in-process H3 test suite.
-    PINGCLAIR_BINARY="{{ target-dir }}/release/pingclair" scripts/test-h3-local-resource-failure-local.sh
-    just h3-go-test
-
-# 🧪 Run the external h3spec conformance matrix over literal IPv4.
-h3spec:
-    cargo +{{ rust }} build --locked -p pingclair
-    PINGCLAIR_BINARY="{{ target-dir }}/debug/pingclair" scripts/test-h3spec-local.sh
-
-# 🛰️ Add a pinned Go client to the maintained curl interoperability matrix.
-h3-go:
-    cargo +{{ rust }} build --release --locked
-    just h3-go-test
-
-# 🔬 Check the independent Go test module without launching Pingclair.
-h3-go-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd scripts/h3-go
-    export GOTOOLCHAIN=go1.27.1
-    formatting="$("$(go env GOROOT)/bin/gofmt" -l ./*.go)"
-    if [[ -n "$formatting" ]]; then
-        printf '🎨 Go formatting differs:\n%s\n' "$formatting"
-        exit 1
-    fi
-    go vet -mod=readonly ./...
-
-# 🔬 Verify an existing binary; an explicit path must be absolute.
-h3-go-test binary=(env("PINGCLAIR_BINARY", target-dir + "/release/pingclair")): h3-go-check
-    test -x "{{ binary }}"
-    cd scripts/h3-go && GOTOOLCHAIN=go1.27.1 PINGCLAIR_BINARY="{{ binary }}" go test -mod=readonly -race -count=1 -timeout=2m -v ./...
 
 # 💽 Report build-cache disk usage against the repository budget.
 disk:

@@ -64,12 +64,6 @@ pub struct RequestVars {
     /// 🔐 Verified JWT claims attached after `jwt` passes; kept out of
     /// `values` so `Debug` output remains redacted via `JwtClaims`.
     auth_claims: Option<Arc<pingclair_tls::jwt::JwtClaims>>,
-    /// 🔬 `trace` inspectors armed for this request on H3.
-    traces: Vec<pingclair_core::config::TraceConfig>,
-    /// 🌊 `replace` plans armed for this request on H3 (#360).
-    response_replaces: Vec<Arc<crate::response_replace::CompiledResponseReplace>>,
-    /// 🔢 `replace_status` plans armed for this request on H3 (#360).
-    status_replaces: Vec<Arc<crate::response_replace::CompiledStatusReplace>>,
 }
 
 impl RequestVars {
@@ -174,50 +168,6 @@ impl RequestVars {
     /// 🏷️ The selected named loggers, if any.
     pub(crate) fn log_names(&self) -> &[String] {
         &self.log_names
-    }
-
-    /// 🔬 Arms one `trace` inspector on this request.
-    pub(crate) fn arm_trace(&mut self, config: &pingclair_core::config::TraceConfig) {
-        self.traces.push(config.clone());
-    }
-
-    /// 🔬 Returns all `trace` inspectors armed for this request.
-    pub(crate) fn traces(&self) -> &[pingclair_core::config::TraceConfig] {
-        &self.traces
-    }
-
-    /// 🌊 Arms a streaming `replace` plan on this H3 request (#360).
-    pub(crate) fn arm_response_replace(
-        &mut self,
-        plan: Arc<crate::response_replace::CompiledResponseReplace>,
-    ) {
-        self.response_replaces.push(plan);
-    }
-
-    /// 🌊 Active `replace` plans for this H3 request (#360).
-    pub(crate) fn response_replaces(
-        &self,
-    ) -> &[Arc<crate::response_replace::CompiledResponseReplace>] {
-        &self.response_replaces
-    }
-
-    /// 🔢 Arms a `replace_status` plan on this H3 request (#360).
-    pub(crate) fn arm_status_replace(
-        &mut self,
-        plan: Arc<crate::response_replace::CompiledStatusReplace>,
-    ) {
-        self.status_replaces.push(plan);
-    }
-
-    /// 🔢 Active `replace_status` plans for this H3 request (#360).
-    pub(crate) fn status_replaces(&self) -> &[Arc<crate::response_replace::CompiledStatusReplace>] {
-        &self.status_replaces
-    }
-
-    /// 🧹 Clears route-level body-rewrite state when entering an error route (#360).
-    pub(crate) fn clear_response_replacements(&mut self) {
-        self.response_replaces.clear();
-        self.status_replaces.clear();
     }
 
     /// 🌍 Binds compiled `geoip2_vars` readers and lookup IP without performing I/O.
@@ -766,59 +716,6 @@ mod response_interception_tests {
 }
 
 #[cfg(test)]
-mod h3_duplicate_framing_tests {
-    use super::*;
-
-    fn fields(pairs: &[(&str, &str)]) -> Vec<(http::HeaderName, http::HeaderValue)> {
-        pairs
-            .iter()
-            .map(|(k, v)| {
-                (
-                    http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                    http::HeaderValue::from_str(v).unwrap(),
-                )
-            })
-            .collect()
-    }
-
-    /// 🚫 Two `Content-Length` fields make the message malformed.
-    ///
-    /// 🤡 Only each value's shape was checked, never how many there were, so a
-    /// request carrying two different lengths was accepted and silently
-    /// collapsed to whichever came last. HTTP/3 frames its own bodies, so this
-    /// had no known exploit here — but "two parties can reach different
-    /// conclusions about one request" is the ground request smuggling grows
-    /// in, and the answer RFC 9110 §8.6 gives is to refuse rather than choose.
-    #[test]
-    fn a_repeated_content_length_is_refused() {
-        assert!(check_h3_request_framing(&fields(&[("content-length", "5")])).is_ok());
-
-        for pair in [
-            [("content-length", "5"), ("content-length", "9")],
-            // 📌 Identical copies are refused too. §8.6 permits either answer,
-            // and one rule is easier to be sure of than two.
-            [("content-length", "5"), ("content-length", "5")],
-        ] {
-            assert!(
-                check_h3_request_framing(&fields(&pair)).is_err(),
-                "{pair:?} must be refused"
-            );
-        }
-    }
-
-    /// 🚫 So does a repeated `Host`: an HTTP/1 upstream would be handed two,
-    /// and which one it believes is not this proxy's to guess.
-    #[test]
-    fn a_repeated_host_is_refused() {
-        assert!(check_h3_request_framing(&fields(&[("host", "a.example")])).is_ok());
-        assert!(
-            check_h3_request_framing(&fields(&[("host", "a.example"), ("host", "b.example")]))
-                .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
 mod request_authority_tests {
     use super::*;
     use pingora_http::RequestHeader;
@@ -1346,13 +1243,6 @@ impl ResponseHeaderPolicy {
         }
     }
 
-    /// 🌐 Exposes conditional defaults to protocol adapters.
-    pub(crate) fn default_headers(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.default_set
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-    }
-
     /// 🔁 Queues a search-and-replace over one header's existing values.
     pub(crate) fn replace(
         &mut self,
@@ -1727,41 +1617,6 @@ impl ResponseHeaderPolicy {
     pub(crate) fn suppresses_via(&self) -> bool {
         self.suppress_via
     }
-
-    /// 🌐 Exposes normalized set mutations to protocol adapters.
-    pub(crate) fn set_headers(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.set
-            .iter()
-            .map(|(name, entry)| (name.as_str(), entry.value.as_str()))
-    }
-
-    /// 🌐 Exposes normalized append mutations to protocol adapters.
-    pub(crate) fn add_headers(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.add
-            .iter()
-            .map(|added| (added.name.as_str(), added.value.as_str()))
-    }
-
-    /// 🌐 Exposes normalized removals to protocol adapters.
-    pub(crate) fn removed_headers(&self) -> impl Iterator<Item = &str> {
-        self.remove.iter().map(String::as_str)
-    }
-
-    /// 🌐 Exposes queued replacements to protocol adapters, already compiled.
-    pub(crate) fn replacements(&self) -> impl Iterator<Item = (&str, &Regex, &str)> {
-        self.replace.iter().map(|entry| {
-            (
-                entry.field.as_str(),
-                entry.pattern.as_ref(),
-                entry.replacement.as_str(),
-            )
-        })
-    }
-
-    /// 🌐 Reports whether middleware suppresses the default server header.
-    pub(crate) fn suppresses_server(&self) -> bool {
-        self.suppress_server
-    }
 }
 
 /// 🌍 Describes the transport-neutral result of one CORS middleware.
@@ -1911,12 +1766,6 @@ pub(crate) fn sanitize_request_id(raw: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-/// 🪪 Adopts a safe client identifier or creates a process-local fallback.
-pub(crate) fn resolve_request_id(raw: Option<&str>) -> String {
-    raw.and_then(sanitize_request_id)
-        .unwrap_or_else(generate_request_id)
 }
 
 /// 🔤 Returns what follows `prefix` in `path`, ignoring ASCII letter case.
@@ -2579,52 +2428,6 @@ pub(crate) fn check_request_framing(
 /// `1*DIGIT` grammar (empty, signed, whitespace-padded, or non-digit bytes).
 fn content_length_value_invalid(raw: &[u8]) -> bool {
     raw.is_empty() || !raw.iter().all(u8::is_ascii_digit)
-}
-
-/// 🛡️ Rejects an HTTP/3 request whose raw header list carries untrustworthy
-/// framing, without materializing an [`http::HeaderMap`] just to validate it.
-///
-/// `quiche` already enforces H3's wire framing, so what this proxy still has to
-/// police is `Transfer-Encoding` (forbidden outright), `Content-Length`
-/// (`1*DIGIT`, and exactly one of them) and `Host` (at most one). The same rule
-/// set as [`check_request_framing`] and [`check_request_host`], expressed over
-/// the header list `parse_h3_request` already owns, so the H3 event loop does
-/// not parse each header twice.
-///
-/// 🤡 Counting used to be missing here, and it mattered more than it looked.
-/// The HTTP/3 request builder put fields in with `insert_header`, which
-/// replaces, so a repeated `Content-Length` was silently collapsed to the last
-/// one and never reached anything that could object. Keeping every value —
-/// which is what a split `Cookie` needs — removes that accidental cover, so
-/// the rule has to be stated rather than relied upon.
-pub(crate) fn check_h3_request_framing(
-    headers: &[(http::HeaderName, http::HeaderValue)],
-) -> Result<(), FramingRejection> {
-    let mut lengths = 0;
-    let mut hosts = 0;
-    for (name, value) in headers {
-        if name == http::header::TRANSFER_ENCODING {
-            return Err(FramingRejection::TransferEncodingForbidden);
-        }
-        if name == http::header::CONTENT_LENGTH {
-            lengths += 1;
-            if content_length_value_invalid(value.as_bytes()) {
-                return Err(FramingRejection::MalformedContentLength);
-            }
-        } else if name == http::header::HOST {
-            hosts += 1;
-        }
-    }
-    if lengths > 1 {
-        return Err(FramingRejection::RepeatedContentLength);
-    }
-    // 🌐 `check_request_host` skips HTTP/3 because `:authority` is validated by
-    // its own parser — but a client may also send `Host` as an ordinary field,
-    // and two of them would leave an HTTP/1 upstream choosing a site.
-    if hosts > 1 {
-        return Err(FramingRejection::AmbiguousHost);
-    }
-    Ok(())
 }
 
 /// 🏠 Requires Host on HTTP/1.1 and validates it whenever another protocol
@@ -3317,45 +3120,6 @@ mod tests {
     }
 
     #[test]
-    fn h3_framing_matches_the_shared_rule_set() {
-        // 📋 The raw-list variant must reach the same verdict as the
-        // HeaderMap variant for every framing decision the H3 event loop can
-        // produce.
-        for headers in [
-            vec![],
-            vec![("content-length", "5")],
-            vec![("Content-Length", "5")],
-            vec![("content-length", "5"), ("content-length", "5")],
-            vec![("transfer-encoding", "chunked")],
-            vec![("Transfer-Encoding", "chunked"), ("content-length", "6")],
-            vec![("content-length", "")],
-            vec![("content-length", "5 ")],
-            vec![("content-length", "-5")],
-            vec![("content-length", "5"), ("content-length", "x")],
-            vec![("content-length", "5"), ("Content-Length", "6")],
-        ] {
-            let list: Vec<(http::HeaderName, http::HeaderValue)> = headers
-                .iter()
-                .map(|(name, value)| {
-                    (
-                        http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                        http::HeaderValue::from_str(value).unwrap(),
-                    )
-                })
-                .collect();
-            let mut map = http::HeaderMap::new();
-            for (name, value) in &list {
-                map.append(name.clone(), value.clone());
-            }
-            assert_eq!(
-                check_h3_request_framing(&list),
-                check_request_framing(http::Version::HTTP_3, &map),
-                "H3 list framing diverged from the shared rule for {headers:?}"
-            );
-        }
-    }
-
-    #[test]
     fn framing_rejects_content_length_that_is_not_all_digits() {
         for bad in ["+5", " 5", "5 ", "", "5,5", "0x5", "-1", "५"] {
             assert_eq!(
@@ -3427,11 +3191,8 @@ mod tests {
             panic!("expected a continuing CORS policy");
         };
         assert_eq!(
-            policy
-                .set_headers()
-                .collect::<HashMap<&str, &str>>()
-                .get("access-control-allow-origin"),
-            Some(&"https://app.example")
+            header_values(&applied(&policy, None), "access-control-allow-origin"),
+            vec!["https://app.example"]
         );
     }
 
@@ -3477,17 +3238,6 @@ mod tests {
                 Some("/new/$1"),
             ),
             "/new/path?q=1"
-        );
-    }
-
-    #[test]
-    fn repeated_append_mutations_preserve_every_value() {
-        let mut policy = ResponseHeaderPolicy::default();
-        policy.add("vary", "Origin");
-        policy.add("vary", "Accept-Encoding");
-        assert_eq!(
-            policy.add_headers().collect::<Vec<_>>(),
-            vec![("vary", "Origin"), ("vary", "Accept-Encoding")]
         );
     }
 

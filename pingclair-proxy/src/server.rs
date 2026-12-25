@@ -2234,11 +2234,6 @@ pub struct PingclairProxy {
     pub automatic_https: Arc<ArcSwap<Option<AutomaticHttpsRedirect>>>,
     /// TLS Manager for certificate resolution
     pub tls_manager: Option<Arc<pingclair_tls::manager::TlsManager>>,
-    /// Alt-Svc value advertised on this listener's responses when HTTP/3 is
-    /// enabled (`None` = do not advertise, e.g. plain-HTTP listeners).
-    /// Stored behind `ArcSwap` so it can be flipped without restarting the
-    /// Pingora service.
-    pub alt_svc: Arc<ArcSwap<Option<crate::alt_svc::Advertisement>>>,
     /// 🛡️ Immutable policy used by every protocol to resolve client identity.
     trusted_proxies: Arc<TrustedProxyPolicy>,
     /// 🛡️ Precomputed listener allowlist shared by every transport.
@@ -2265,7 +2260,6 @@ impl Default for PingclairProxy {
             // configuration has no automatic HTTPS, must not redirect anything.
             automatic_https: Arc::new(ArcSwap::from_pointee(None)),
             tls_manager: None,
-            alt_svc: Arc::new(ArcSwap::from_pointee(None)),
             trusted_proxies: Arc::new(TrustedProxyPolicy::from_rules(&[])),
             header_alias_policy: Arc::default(),
             proxy_protocol_registry: Arc::new(
@@ -2366,7 +2360,6 @@ impl PingclairProxy {
             // configuration has no automatic HTTPS, must not redirect anything.
             automatic_https: Arc::new(ArcSwap::from_pointee(None)),
             tls_manager: Some(tls_manager),
-            alt_svc: Arc::new(ArcSwap::from_pointee(None)),
             trusted_proxies: Arc::new(TrustedProxyPolicy::from_rules(trusted_proxies)),
             header_alias_policy: Arc::default(),
             proxy_protocol_registry: Arc::new(
@@ -2424,7 +2417,8 @@ impl PingclairProxy {
         self.trusted_proxies.networks()
     }
 
-    /// 🛡️ Resolves the verified client address shared by all request policies.
+    /// 🛡️ Resolves the verified client address in the trusted-proxy unit tests.
+    #[cfg(test)]
     pub(crate) fn verified_client_ip(&self, peer: IpAddr, headers: &http::HeaderMap) -> IpAddr {
         self.trusted_proxies.verified_client_ip(peer, headers)
     }
@@ -2491,52 +2485,15 @@ impl PingclairProxy {
     }
 
     /// 📤 Builds a sanitized upstream `X-Forwarded-For` value.
+    #[cfg(test)]
     pub(crate) fn forwarded_for(&self, peer: IpAddr, headers: &http::HeaderMap) -> String {
         self.trusted_proxies
             .forwarded_for_with_fallback(peer, peer, headers)
     }
 
-    /// Advertise HTTP/3 availability for this listener via the `Alt-Svc`
-    /// response header (added by the downstream module registered in
-    /// `init_downstream_modules`). 🚫 `excluded` names the sites that turned
-    /// HTTP/3 off; their responses carry no advertisement.
-    pub fn set_alt_svc<I, S>(&self, port: u16, excluded: I)
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        self.alt_svc
-            .store(Arc::new(Some(crate::alt_svc::Advertisement::new(
-                port, excluded,
-            ))));
-    }
-
-    /// 🚫 Stops advertising HTTP/3 on this listener.
-    ///
-    /// Called when the QUIC server for the port stops, for any reason. Every
-    /// response still carrying `Alt-Svc` after that would send clients to a
-    /// port nothing answers, and they would cache the claim for a day.
-    pub fn clear_alt_svc(&self) {
-        self.alt_svc.store(Arc::new(None));
-    }
-
     /// 🔐 Returns the listener policy used by both TLS transports and routing.
     pub fn listener_policy(&self) -> Arc<crate::client_auth::PublishedListenerPolicy> {
         Arc::clone(&self.listener_policy)
-    }
-
-    /// ⚡ Borrows the listener policy on request paths that need no ownership.
-    pub(crate) fn listener_policy_ref(&self) -> &crate::client_auth::PublishedListenerPolicy {
-        &self.listener_policy
-    }
-
-    /// 🪪 Reports whether this listener enforces SNI against the routed host.
-    ///
-    /// Read by the HTTP/3 path, which has no Pingora `Session` to hang the
-    /// handshake name off and so has to decide per connection whether to
-    /// record one at all.
-    pub(crate) fn requires_strict_sni_host(&self) -> bool {
-        self.listener_policy.requires_client_auth()
     }
 
     /// 🚫 Reports whether this request may name the host it named.
@@ -2810,21 +2767,6 @@ impl PingclairProxy {
             .and_then(|proxy_index| state.proxy_slot(proxy_index))
             .and_then(|slot| slot.protection.as_ref());
         match protection {
-            Some(protection) => protection.admit_route().await,
-            None => Err(AdmissionError::QueueFull),
-        }
-    }
-
-    /// 🔀 Acquires the execution slot belonging to the matched reverse proxy.
-    pub(crate) async fn admit_proxy(
-        &self,
-        state: &ProxyState,
-        proxy_index: usize,
-    ) -> Result<RouteAdmission, AdmissionError> {
-        match state
-            .proxy_slot(proxy_index)
-            .and_then(|slot| slot.protection.as_ref())
-        {
             Some(protection) => protection.admit_route().await,
             None => Err(AdmissionError::QueueFull),
         }
@@ -7517,12 +7459,8 @@ impl ProxyHttp for PingclairProxy {
     }
 
     /// Register downstream modules that run on every response written
-    /// through this proxy (both locally generated and upstream-proxied),
-    /// which is exactly the property Alt-Svc advertisement needs.
+    /// through this proxy (both locally generated and upstream-proxied).
     fn init_downstream_modules(&self, modules: &mut pingora_core::modules::http::HttpModules) {
-        modules.add_module(Box::new(crate::alt_svc::AltSvcModuleBuilder::new(
-            self.alt_svc.clone(),
-        )));
         // 🗜️ Compression runs as a downstream module so it applies after the
         // cache has stored the origin's bytes, and so it sees the `Done` that
         // ends a body served out of the cache.

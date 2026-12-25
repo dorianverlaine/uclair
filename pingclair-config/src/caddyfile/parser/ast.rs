@@ -162,8 +162,6 @@ pub struct ListenerOptions {
     pub expected_underscore_headers: Option<Vec<String>>,
     /// 🔌 Whether this listener requires a PROXY protocol header before HTTP.
     pub proxy_protocol: Option<bool>,
-    /// 🌐 Whether this listener offers HTTP/3.
-    pub http3: Option<bool>,
     /// 🛡️ Proxies whose forwarded client address this listener believes.
     pub trusted_proxies: Option<Vec<String>>,
     /// ☁️ Dynamic trusted-proxy sources for this listener (`trusted_proxies cloudflare`).
@@ -208,7 +206,6 @@ pub enum AutoHttpsMode {
 pub enum Protocol {
     H1,
     H2,
-    H3,
 }
 
 // ============================================================
@@ -397,9 +394,6 @@ pub struct TlsDirective {
 
     /// 🔗 Per-site ACME alternate-chain preference (`tls { preferred_chains … }`).
     pub preferred_chains: Option<pingclair_core::config::PreferredChains>,
-
-    /// 🚀 Overrides HTTP/3 for this server.
-    pub http3: Option<bool>,
 
     /// 🏷️ The server name assumed when a client sends no SNI.
     pub default_sni: Option<String>,

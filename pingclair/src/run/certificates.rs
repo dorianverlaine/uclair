@@ -19,9 +19,6 @@ use std::sync::Arc;
 
 /// 🔐 What certificate preparation hands back to the rest of startup.
 pub(super) struct PreparedCertificates {
-    /// 🧰 The temporary runtime the manager was built on, reused for the
-    /// synchronous HTTP/3 certificate-table seed.
-    pub(super) runtime: tokio::runtime::Runtime,
     pub(super) manager: Arc<pingclair_tls::manager::TlsManager>,
     /// 🔐 `(name, cert path, key path)` for every manual pair, loaded later as
     /// one set by `refresh_manual_certs`.
@@ -274,13 +271,10 @@ pub(super) fn prepare(
             "🔐 No listener terminates TLS; certificate store, ACME, and renewal are not \
              initialized"
         );
-        let tls_runtime = tokio::runtime::Runtime::new()
-            .expect("Failed to create runtime for TLS manager initialization");
         let tls_manager = std::sync::Arc::new(
             pingclair_tls::manager::TlsManager::new_without_certificates(tls_store_path),
         );
         return Ok(PreparedCertificates {
-            runtime: tls_runtime,
             manager: tls_manager,
             manual: Vec::new(),
         });
@@ -558,7 +552,6 @@ pub(super) fn prepare(
     }
 
     Ok(PreparedCertificates {
-        runtime: tls_runtime,
         manager: tls_manager,
         manual: manual_certs,
     })

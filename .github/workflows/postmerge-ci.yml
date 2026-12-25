@@ -29,15 +29,10 @@ jobs:
     uses: ./.github/workflows/rust-ci-full.yml
     secrets: inherit
 
-  h3:
-    name: HTTP/3
-    uses: ./.github/workflows/h3.yml
-    secrets: inherit
-
   results:
     name: Postmerge CI results
     if: ${{ always() }}
-    needs: [rust-ci-full, h3]
+    needs: [rust-ci-full]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

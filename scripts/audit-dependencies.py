@@ -18,7 +18,6 @@ def main():
     provenance_paths = (
         root / "vendor/pingora-core/UPSTREAM.json",
         root / "vendor/pingora-proxy/UPSTREAM.json",
-        root / "vendor/quiche/UPSTREAM.json",
     )
     for provenance_path in provenance_paths:
         provenance = json.loads(provenance_path.read_text())
@@ -50,17 +49,14 @@ def main():
     # unmaintained or unsound dependency is known and ignored. Denying is the
     # honest default; an accepted advisory has to be an explicit `--ignore` in
     # this file, where a reviewer can see it.
-    # 📌 Two unmaintained-crate warnings are accepted explicitly and tracked:
+    # 📌 One unmaintained-crate warning is accepted explicitly and tracked:
     # `chrono` is a direct date/time dependency of the server and a Pingora
-    # dependency; `humantime` comes through quiche's `qlog`. Both are warnings,
-    # not vulnerabilities, and neither has a maintained drop-in replacement in
-    # this dependency tree. Keeping the ignores here means the next audit run
-    # still fails on every new advisory.
+    # dependency. It is a warning, not a vulnerability, and has no maintained
+    # drop-in replacement in this dependency tree. Keeping the ignore here
+    # means the next audit run still fails on every new advisory.
     accepted = [
         "--ignore",
         "RUSTSEC-2026-0543",  # chrono is unmaintained
-        "--ignore",
-        "RUSTSEC-2026-0542",  # humantime is unmaintained
     ]
     subprocess.run(["cargo", "audit", "-D", "warnings", *accepted], cwd=root, check=True)
     with tempfile.TemporaryDirectory(prefix="pingclair-audit-") as directory:

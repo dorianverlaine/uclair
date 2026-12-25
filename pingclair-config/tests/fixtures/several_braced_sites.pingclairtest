@@ -22,8 +22,7 @@ b.example, www.b.example {
         "internal": false,
         "cert": null,
         "key": null,
-        "acme_email": null,
-        "http3": true
+        "acme_email": null
       },
       "routes": [
         {
@@ -96,8 +95,7 @@ b.example, www.b.example {
         "internal": false,
         "cert": null,
         "key": null,
-        "acme_email": null,
-        "http3": true
+        "acme_email": null
       },
       "routes": [
         {
@@ -167,7 +165,6 @@ b.example, www.b.example {
     "blocked_ips": [],
     "trusted_proxies": [],
     "upstream_keepalive_pool_size": null,
-    "http3": true,
     "worker_threads": null,
     "dns_refresh_secs": 30,
     "grace_period_secs": null

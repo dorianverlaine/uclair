@@ -51,3 +51,17 @@ proxy core (useful for development), and the runtime crate.
   cut is not deleted from history.
 - No `pingclair.com` links become `petitclair.com`; that domain does not exist.
   Keep upstream references where they are true.
+
+## Cut status
+
+- **HTTP/3 / QUIC is cut.** quiche, tokio-quiche, the H3 proxy/runtime code,
+  its config surface and its test/CI tooling are gone; see
+  [`plans/http3-cut.md`](plans/http3-cut.md) for the inventory, verification
+  and remaining work.
+- **BoringSSL is still linked for TLS.** The rustls switch is feasible only
+  after deciding what happens to per-SNI `client_auth`, and needs a rustls
+  replacement for the asynchronous certificate resolver. The blockers, the
+  APIs that cause them and the proposed order are in the same plan.
+- **Rejected for now:** flipping Pingora to its `rustls` feature while keeping
+  client auth as it is. rustls's client verifier is per listener and has no
+  SNI, so that flip would silently weaken the documented per-site mTLS modes.
