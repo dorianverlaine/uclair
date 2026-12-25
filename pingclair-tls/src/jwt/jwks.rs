@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwapOption;
-use hyper::Uri;
+use http::Uri;
 
 use super::JwtVerifyError;
 use super::keys::{KeySet, parse_jwks_json};

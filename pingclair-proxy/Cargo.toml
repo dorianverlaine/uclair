@@ -31,7 +31,6 @@ tracing.workspace = true
 http.workspace = true
 bytes.workspace = true
 parking_lot = "0.12"
-prometheus.workspace = true
 async-recursion = "1.0"
 ipnet.workspace = true
 flate2 = "1.0"
@@ -41,7 +40,6 @@ arc-swap.workspace = true
 base64 = "0.23"
 regex = "1"
 futures = "0.3"
-hickory-resolver.workspace = true
 
 thiserror.workspace = true
 chrono = "0.4"

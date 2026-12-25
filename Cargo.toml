@@ -50,8 +50,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 
-# DNS (dynamic upstreams & IDNA normalization)
-hickory-resolver = "0.26"
+# DNS (IDNA normalization)
 idna = "1.1.0"
 
 # TLS / certificates
@@ -72,7 +71,6 @@ tracing = "0.1"
 # `log` block can ask for: Caddy's own default logger writes JSON records, and
 # a file an operator asked for should be the format they asked for.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-prometheus = "0.14"
 
 # Error handling
 thiserror = "2"

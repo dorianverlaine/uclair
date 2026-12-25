@@ -46,8 +46,21 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use crossbeam_queue::ArrayQueue;
-use prometheus::IntCounter;
-use std::sync::LazyLock;
+#[derive(Debug, Default)]
+pub struct DroppedCounter(AtomicU64);
+
+impl DroppedCounter {
+    #[inline]
+    pub fn inc(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 mod writer;
 pub use writer::flush_all;
@@ -64,13 +77,7 @@ use pingclair_core::config::{LogConfig, LogFormat, LogOutput, LogRotation};
 /// 📌 Owned by this crate because the writers are: the metrics registry in
 /// `pingclair-proxy` registers this collector, so the series an operator
 /// scrapes does not move when a second transport starts logging through here.
-pub static ACCESS_LOG_DROPPED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
-    IntCounter::new(
-        "pingclair_access_log_dropped_total",
-        "Access log lines dropped because the writer queue was full",
-    )
-    .expect("metric can be created")
-});
+pub static ACCESS_LOG_DROPPED_TOTAL: DroppedCounter = DroppedCounter(AtomicU64::new(0));
 
 /// 🖊️ Where a formatted access line is written.
 ///

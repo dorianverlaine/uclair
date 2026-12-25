@@ -215,7 +215,7 @@ pub struct RequestContext {
     /// `None` when the response failed before producing any byte.
     pub first_byte_at: Option<std::time::Instant>,
     /// 📊 Resolved active-request gauge retained so completion needs no label lookup.
-    active_connection_metric: Option<prometheus::IntGauge>,
+    active_connection_metric: Option<crate::metrics::NoopMetric>,
     /// 🚰 Keeps shutdown waiting until this request is finished; see [`crate::drain`].
     _in_flight: Option<crate::drain::InFlight>,
     /// Path produced by the most recent rewrite handler. Pipelines consume
