@@ -58,6 +58,7 @@ mod resource_guard;
 mod run;
 mod runtime_listeners;
 mod shutdown;
+mod uci;
 
 use crate::cli::Cli;
 

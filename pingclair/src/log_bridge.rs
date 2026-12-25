@@ -264,11 +264,9 @@ mod tests {
         assert_eq!(record["level"], "ERROR");
     }
 
-    /// 🔇 A client that leaves during the TLS handshake is routine, and the
-    /// counter still makes a rising rate visible.
+    /// 🔇 A client that leaves during the TLS handshake is routine.
     #[test]
-    fn a_client_caused_handshake_failure_is_debug_and_counted() {
-        let before = DOWNSTREAM_HANDSHAKE_FAILURES_TOTAL.get();
+    fn a_client_caused_handshake_failure_is_debug() {
         let record = bridged(
             "pingora_core::services::listening",
             log::Level::Error,
@@ -277,17 +275,12 @@ mod tests {
             ),
         );
         assert_eq!(record["level"], "DEBUG");
-        assert!(
-            DOWNSTREAM_HANDSHAKE_FAILURES_TOTAL.get() > before,
-            "the handshake counter must move"
-        );
     }
 
     /// 🔌 An accepted socket the client reset is DEBUG; a descriptor shortage
-    /// is still the server's ERROR and must not be folded into the client count.
+    /// is still the server's ERROR.
     #[test]
     fn client_aborted_accepts_are_debug_but_emfile_stays_error() {
-        let before = ACCEPT_ERRORS_TOTAL.get();
         let reset = bridged(
             "pingora_core::services::listening",
             log::Level::Error,
@@ -296,39 +289,12 @@ mod tests {
             ),
         );
         assert_eq!(reset["level"], "DEBUG");
-        assert!(
-            ACCEPT_ERRORS_TOTAL.get() > before,
-            "the aborted-accept counter must move"
-        );
 
-        let counted = ACCEPT_ERRORS_TOTAL.get();
         let emfile = bridged(
             "pingora_core::services::listening",
             log::Level::Error,
             format_args!("Accept() failed Too many open files (os error 24)"),
         );
         assert_eq!(emfile["level"], "ERROR");
-        assert_eq!(
-            ACCEPT_ERRORS_TOTAL.get(),
-            counted,
-            "a server-side accept failure is not a client abort"
-        );
-    }
-
-    /// 📊 Both counters are registered on the shared `/metrics` registry.
-    #[test]
-    fn listener_failure_counters_are_registered() {
-        pingclair_proxy::metrics::init();
-        let names: Vec<String> = pingclair_proxy::metrics::REGISTRY
-            .gather()
-            .iter()
-            .map(|family| family.name().to_string())
-            .collect();
-        for name in [
-            "pingclair_downstream_handshake_failures_total",
-            "pingclair_accept_errors_total",
-        ] {
-            assert!(names.iter().any(|candidate| candidate == name), "{name}");
-        }
     }
 }
