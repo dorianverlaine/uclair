@@ -34,11 +34,9 @@ pingclair-runtime = { path = "../pingclair-runtime" }
 pingclair-static = { path = "../pingclair-static" }
 pingclair-tls = { path = "../pingclair-tls" }
 
-# Single TLS stack: BoringSSL everywhere. HTTP/3 and its quiche dependency are
-# cut from Petitclair, but Pingora's listener and client_auth still use the
-# boringssl backend; switching to rustls is tracked in docs/plans/http3-cut.md.
-pingora = { workspace = true, features = ["proxy", "boringssl"] }
-boring.workspace = true
+# Single TLS stack: rustls everywhere. BoringSSL, HTTP/3, and per-SNI mTLS
+# have been cut from Petitclair.
+pingora = { workspace = true, features = ["proxy", "rustls"] }
 
 pingora-core = { workspace = true, features = ["connection_filter"] }
 pingora-proxy.workspace = true

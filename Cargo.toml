@@ -58,30 +58,6 @@ idna = "1.1.0"
 rustls = { version = "0.23", features = ["ring"] }
 rcgen = { version = "0.14", features = ["x509-parser"] }
 x509-parser = "0.18"
-
-# TLS — BoringSSL for the Pingora H1/H2 listener paths. This is the remainder
-# of the upstream HTTP/3 cut: Petitclair removed quiche and tokio-quiche, so
-# nothing shares this BoringSSL graph with QUIC any more.
-boring = "5"
-# 🔓 The raw bindings, for the one thing `boring` does not wrap.
-#
-# BoringSSL can check that a certificate is actually allowed to be a *client*
-# certificate — extended key usage, key usage, the Netscape type — and it is
-# `X509_STORE_CTX_set_purpose` that turns that check on. `boring` 5.x exposes
-# no wrapper for it: `X509VerifyParamRef` has `set_flags`, `set_host`,
-# `set_depth` and no `set_purpose`; its `boring_sys` is a private `extern crate`.
-# Verified against boring 5.2.0 on 2026-09-10.
-#
-# 🛡️ The version tracks `boring` above deliberately. Two `boring-sys` in one
-# tree means two BoringSSLs, which collide on libcrypto symbols and have
-# crashed this binary at startup — so `cargo tree -i boring-sys` must still
-# show exactly one. Matching caret ranges make them move together; the day
-# `boring` needs a new major, this line has to move with it.
-boring-sys = "5"
-# 🔗 `boring` builds its types with this crate's macros but re-exports none of
-# it, so reaching a raw `X509_STORE_CTX *` needs the trait in scope. Version
-# tracks the one `boring` itself depends on.
-foreign-types = "0.5"
 # HTTP
 http = "1"
 bytes = "1"

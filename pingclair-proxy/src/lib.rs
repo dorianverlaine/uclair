@@ -52,7 +52,6 @@ pub mod server;
 mod static_encode;
 mod subrequest;
 pub mod tls_identity;
-pub mod tls_name_alert;
 mod trace_inspector;
 pub mod trusted_proxy_sources;
 pub mod upstream;

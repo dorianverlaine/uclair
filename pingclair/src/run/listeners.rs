@@ -140,56 +140,19 @@ pub(super) fn register(
             let mut tls_enabled = false;
 
             if is_https {
-                // 🔐 Enable dynamic certificates and advertise HTTP/2 plus HTTP/1.1 over ALPN.
-                // 🪪 Derived from the table having something in it, not merely
-                // existing, so this flag can never disagree with what the
-                // acceptor installs. They gate different things — one turns on
-                // the SNI-against-Host check, the other records the name that
-                // check reads — and a listener where only the first fires would
-                // answer 421 to every request.
-                let listener_policy = proxy_logic.listener_policy();
-                let requires_client_auth = listener_policy.client_auth_reload_capable();
-                let acceptor = DynamicCertResolver::new(tls_manager.clone())
-                    .with_default_sni(
+                let resolver = std::sync::Arc::new(
+                    DynamicCertResolver::new(tls_manager.clone()).with_default_sni(
                         prepared_listener_policies
                             .get(addr)
                             .and_then(|policy| policy.default_sni.as_deref()),
-                    )
-                    .with_listener_policy(listener_policy);
-                let install_name_alert = acceptor.name_alert_installer();
-                match TlsSettings::with_callbacks(Box::new(acceptor)) {
-                    Ok(mut tls_settings) => {
-                        install_name_alert(&mut tls_settings);
-                        tls_settings.enable_h2();
-                        if requires_client_auth {
-                            // 🚫 Session resumption is turned off for the whole
-                            // listener, and this is a deliberate trade rather
-                            // than caution. A resumed handshake carries no
-                            // `CertificateRequest` — BoringSSL restores the
-                            // peer's chain from the ticket and never asks
-                            // again — so a ticket issued before a certificate
-                            // expired, was revoked, or before the trust pool
-                            // changed would keep letting its holder in. The
-                            // cost is a full handshake per connection on this
-                            // listener; the alternative is a site that reports
-                            // mutual TLS and, for the lifetime of a ticket,
-                            // does not enforce it.
-                            tls_settings.set_options(boring::ssl::SslOptions::NO_TICKET);
-                            tls_settings
-                                .set_session_cache_mode(boring::ssl::SslSessionCacheMode::OFF);
-                            tracing::info!(
-                                "🪪 Mutual TLS is enforced on {} (session resumption off, \
-                                 SNI must match Host)",
-                                addr
-                            );
-                        }
-                        service.add_tls_with_settings(&service_address, None, tls_settings);
-                        tls_enabled = true;
-                    }
-                    Err(e) => {
-                        tracing::error!("❌ Failed to create TlsSettings for {}: {}", addr, e);
-                    }
-                }
+                    ),
+                );
+                let mut tls_settings = TlsSettings::intermediate("/dev/null", "/dev/null")
+                    .expect("TlsSettings::intermediate does not read files");
+                tls_settings.set_cert_resolver(resolver);
+                tls_settings.enable_h2();
+                service.add_tls_with_settings(&service_address, None, tls_settings);
+                tls_enabled = true;
             } else {
                 service.add_tcp(&service_address);
             }

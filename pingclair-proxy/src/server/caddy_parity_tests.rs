@@ -309,11 +309,6 @@ fn upstream_schemes_select_tls_and_http_versions() {
             group_key,
             "a peer without a TLS policy must leave the group key unpacked: {address}"
         );
-        assert_eq!(
-            peer.options.upstream_tls_handshake_complete_hook.is_some(),
-            group_key == 4,
-            "{address}"
-        );
     }
 }
 

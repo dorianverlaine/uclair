@@ -2251,7 +2251,7 @@ impl Default for PingclairProxy {
             ),
             proxy_protocol_required: false,
             listener_policy: Arc::new(crate::client_auth::PublishedListenerPolicy::new(Arc::new(
-                crate::client_auth::ClientAuthTable::default(),
+                crate::client_auth::ClientAuthTable,
             ))),
             connector: Arc::new(pingora_core::connectors::http::Connector::new(Some(
                 pingora_core::connectors::ConnectorOptions::new(512),
@@ -3133,17 +3133,6 @@ impl PingclairProxy {
         if max_http_version == 2 {
             // 🚀 Allows one pooled H2 connection to multiplex independent request streams.
             peer.options.max_h2_streams = 100;
-        }
-        if protocol_group == PROTOCOL_GROUP_H2 {
-            // 🔐 Captures ALPN so the proxy can reject a silent HTTP/1.1 fallback
-            // for both `h2://` schemes and `https://` upstreams pinned via
-            // `transport http { versions 2 }`.
-            peer.options.upstream_tls_handshake_complete_hook = Some(Arc::new(|tls| {
-                Some(Arc::new(NegotiatedUpstreamAlpn(
-                    tls.selected_alpn_protocol()
-                        .map_or_else(Vec::new, ToOwned::to_owned),
-                )))
-            }));
         }
         // 🧩 Prevents differently negotiated protocols from sharing a connection pool.
         // 🔐 The TLS identity rides in the upper bits: Pingora hashes a peer's

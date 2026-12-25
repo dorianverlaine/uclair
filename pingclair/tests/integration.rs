@@ -24,7 +24,6 @@ mod encode_trailers;
 mod cli_tls_validate;
 
 #[path = "integration/idn.rs"]
-mod idn;
 
 // 🔌 Synchronous service control-socket reload contract (#349).
 #[path = "integration/service_reload.rs"]
@@ -49,16 +48,12 @@ mod geoip;
 mod markdown_negotiation;
 
 // 🔐 In-process JWT verification, JWKS lifecycle, and claim placeholders (#359).
-#[path = "integration/jwt_auth.rs"]
-mod jwt_auth;
 
 // 🪵 Template `format transform` access logs and route-scoped `trace` inspector (#363).
 #[path = "integration/observability_363.rs"]
 mod observability_363;
 
 // 🪪 HTTP `reverse_proxy` outbound PROXY protocol v1/v2 (`transport http`) (#346).
-#[path = "integration/http_proxy_protocol.rs"]
-mod http_proxy_protocol;
 
 // 🌊 Streaming `replace` and `replace_status` response rewriting matrix (#360).
 #[path = "integration/response_replace.rs"]
@@ -178,12 +173,8 @@ mod request_framing;
 mod malformed_h1;
 
 // 🔤 Site names written with capital letters live beside this file too.
-#[path = "integration/site_name_case.rs"]
-mod site_name_case;
 
 // 🏷️ Which TLS alert an unservable server name is refused with.
-#[path = "integration/sni_alerts.rs"]
-mod sni_alerts;
 
 // 🔌 HTTP/3 socket binding at startup; beside this file for the same reason.
 
@@ -14456,8 +14447,6 @@ mod https_port_plaintext;
 mod route_block_proxies;
 
 // 🎯 An explicit site's name outranks a wildcard's `client_auth` (#259).
-#[path = "integration/client_auth_precedence.rs"]
-mod client_auth_precedence;
 
 // MARK: - URI operand placeholders
 

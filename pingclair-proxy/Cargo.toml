@@ -21,9 +21,9 @@ pingora-proxy.workspace = true
 # 🗄️ Already linked into the binary through pingora-proxy, which depends on it
 # unconditionally. Naming it here only makes the API reachable — it adds no
 # crate to the dependency tree.
-pingora-cache = { version = "0.9", default-features = false, features = ["boringssl"] }
+pingora-cache = { version = "0.9", default-features = false, features = ["rustls"] }
 pingora-load-balancing.workspace = true
-pingora-core = { workspace = true, features = ["boringssl", "connection_filter"] }
+pingora-core = { workspace = true, features = ["rustls", "connection_filter"] }
 pingora-http.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
@@ -44,11 +44,6 @@ regex = "1"
 futures = "0.3"
 hickory-resolver.workspace = true
 
-boring.workspace = true
-# 🪪 Only `client_auth.rs` reaches past `boring`, and only to turn on
-# BoringSSL's SSL-client purpose check; see the note in the workspace manifest.
-boring-sys.workspace = true
-foreign-types.workspace = true
 thiserror.workspace = true
 minijinja = "3"
 chrono = "0.4"

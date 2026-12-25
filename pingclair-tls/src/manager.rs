@@ -31,6 +31,9 @@ pub struct TlsManager {
     /// Explicitly configured PEM pairs keyed on the canonical spelling
     /// (lowercase, no trailing dot), matching how a handshake looks up SNI.
     manual_pem_certs: RwLock<HashMap<String, (String, String)>>,
+    /// Pre-parsed rustls keys keyed identically to `manual_pem_certs`, so
+    /// synchronous TLS handshakes never re-parse PEM.
+    manual_certified_keys: RwLock<HashMap<String, Arc<rustls::sign::CertifiedKey>>>,
 }
 
 impl TlsManager {
@@ -41,9 +44,15 @@ impl TlsManager {
 
     /// Adds an explicitly configured PEM pair.
     pub fn add_manual_cert(&self, domain: &str, cert_pem: String, key_pem: String) {
+        let key = normalize_domain(domain);
+        if let Ok(certified) = convert_to_rustls(&cert_pem, &key_pem) {
+            self.manual_certified_keys
+                .write()
+                .insert(key.clone(), Arc::new(certified));
+        }
         self.manual_pem_certs
             .write()
-            .insert(normalize_domain(domain), (cert_pem, key_pem));
+            .insert(key, (cert_pem, key_pem));
     }
 
     /// Replaces the whole manual certificate table, or leaves it untouched if
@@ -85,8 +94,29 @@ impl TlsManager {
     /// Publishes a table whose files and key pairs already passed validation.
     pub fn publish_manual_certs(&self, prepared: PreparedManualCerts) -> usize {
         let count = prepared.entries.len();
+        let mut parsed = HashMap::with_capacity(count);
+        for (domain, (cert_pem, key_pem)) in &prepared.entries {
+            if let Ok(certified) = convert_to_rustls(cert_pem, key_pem) {
+                parsed.insert(domain.clone(), Arc::new(certified));
+            }
+        }
+        *self.manual_certified_keys.write() = parsed;
         *self.manual_pem_certs.write() = prepared.entries;
         count
+    }
+
+    /// Synchronously resolves a pre-parsed rustls `CertifiedKey` for a handshake.
+    pub fn resolve_cert_sync(&self, domain: &str) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        let name = canonical_domain(domain);
+        let name = name.as_ref();
+        let table = self.manual_certified_keys.read();
+        if let Some(key) = table.get(name) {
+            return Some(Arc::clone(key));
+        }
+        table
+            .iter()
+            .find(|(pattern, _)| pattern_covers(pattern, name))
+            .map(|(_, key)| Arc::clone(key))
     }
 
     /// Whether a manual certificate is installed for `domain`.

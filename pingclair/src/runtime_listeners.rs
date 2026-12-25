@@ -18,7 +18,7 @@
 use crate::listen::{bind_and_fold_listeners, normalize_listen_addr, servers_by_bind_address};
 use parking_lot::{Mutex, RwLock};
 use pingclair_core::config::{DnsChallengeConfig, PingclairConfig, ResourceLimitsConfig};
-use pingclair_proxy::client_auth::{ClientAuthTable, CompiledClientAuth, PublishedListenerPolicy};
+use pingclair_proxy::client_auth::{ClientAuthTable, PublishedListenerPolicy};
 use pingclair_proxy::server::{ConfigApplyError, ConfigPublisher, PingclairProxy};
 use pingclair_tls::manager::{PreparedManualCerts, TlsManager};
 use std::collections::{HashMap, HashSet};
@@ -110,7 +110,7 @@ impl PreparedListenerPolicy {
         }
         let default_sni = default_sni_values.into_iter().next();
 
-        let mut client_auth = ClientAuthTable::default();
+        let client_auth = ClientAuthTable;
         let mut tls_names = HashSet::new();
         let mut startup_tls = HashMap::new();
         for server in &servers {
@@ -144,19 +144,16 @@ impl PreparedListenerPolicy {
                 }
             }
 
-            let Some(config) = server.tls.as_ref().and_then(|tls| tls.client_auth.as_ref()) else {
-                // 🔓 Recorded rather than skipped, so this site's own name
-                // outranks a demanding wildcard on the same listener (#259).
-                client_auth.insert_without_client_auth(&names);
-                continue;
-            };
-            let compiled = Arc::new(CompiledClientAuth::compile(config).map_err(|problem| {
-                ConfigApplyError::invalid(format!(
-                    "site {} asks for `tls client_auth` that cannot be honoured: {problem}",
+            if server
+                .tls
+                .as_ref()
+                .is_some_and(|tls| tls.client_auth.is_some())
+            {
+                return Err(ConfigApplyError::invalid(format!(
+                    "site {} configures `tls client_auth` (mTLS), which has been removed from Petitclair",
                     names.first().copied().unwrap_or("_")
-                ))
-            })?);
-            client_auth.insert(&names, compiled);
+                )));
+            }
         }
 
         let proxy_protocol = servers.iter().any(|server| {
@@ -311,15 +308,6 @@ impl RuntimeListeners {
                          `preferred_chains`), or manual certificate source"
                     )));
                 }
-            }
-
-            let published_policies = self.listener_policies.read();
-            let published = &published_policies[address];
-            if !next_policy.client_auth.is_empty() && !published.client_auth_reload_capable() {
-                return Err(ConfigApplyError::restart_required(format!(
-                    "listener {address} enables client_auth after its TLS context issued \
-                     resumable sessions"
-                )));
             }
         }
         Ok(())
