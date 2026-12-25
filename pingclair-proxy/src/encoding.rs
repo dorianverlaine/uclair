@@ -37,7 +37,12 @@ use std::io::Write;
 /// 🏎️ The configured `Encoding` values are ranked directly, so no token list
 /// is collected per response.
 pub fn negotiate(accept_encoding: &str, offered: &[Encoding]) -> Option<Encoding> {
-    pingclair_core::encoding::negotiate_by(accept_encoding, offered, |e| e.token()).copied()
+    let supported: Vec<Encoding> = offered
+        .iter()
+        .copied()
+        .filter(|e| matches!(e, Encoding::Gzip))
+        .collect();
+    pingclair_core::encoding::negotiate_by(accept_encoding, &supported, |e| e.token()).copied()
 }
 
 // MARK: - Streaming encoders
@@ -61,56 +66,52 @@ impl CompressedSink for Vec<u8> {
 }
 
 /// A streaming encoder for one response body, bounded to one chunk of memory.
+///
+/// Only `gzip` is compiled into Petitclair; `brotli` and `zstd` were removed
+/// to reduce binary size for OpenWrt routers.
 pub enum ResponseEncoder<W: CompressedSink = Vec<u8>> {
     Gzip(GzEncoder<W>),
-    /// Boxed because `zstd`'s encoder holds a sizable internal context and
-    /// this enum lives inline in every request's context.
-    Zstd(Box<zstd::stream::write::Encoder<'static, W>>),
 }
 
 impl ResponseEncoder {
     /// Creates the encoder for a negotiated coding.
-    ///
-    /// Fallible only because `zstd` allocates its compression context up
-    /// front; a failure here means the response goes out uncompressed, which
-    /// is always a safe outcome.
     pub fn new(encoding: Encoding) -> std::io::Result<Self> {
         Self::at_gzip_level(encoding, pingclair_core::encoding::DEFAULT_GZIP_LEVEL)
     }
-    /// 🗜️ The chosen quality is fixed by configuration before response bytes arrive.
+
     pub(crate) fn at_gzip_level(encoding: Encoding, gzip_level: u32) -> std::io::Result<Self> {
         Self::with_sink_at_level(encoding, Vec::new(), gzip_level)
     }
 }
 
 impl<W: CompressedSink> ResponseEncoder<W> {
-    /// 🪣 Creates the encoder for a negotiated coding, writing into `sink`.
     pub fn with_sink(encoding: Encoding, sink: W) -> std::io::Result<Self> {
         Self::with_sink_at_level(encoding, sink, pingclair_core::encoding::DEFAULT_GZIP_LEVEL)
     }
 
     fn with_sink_at_level(encoding: Encoding, sink: W, gzip_level: u32) -> std::io::Result<Self> {
-        Ok(match encoding {
-            Encoding::Gzip => Self::Gzip(GzEncoder::new(sink, Compression::new(gzip_level))),
-            Encoding::Zstd => Self::Zstd(Box::new(zstd::stream::write::Encoder::new(
+        match encoding {
+            Encoding::Gzip => Ok(Self::Gzip(GzEncoder::new(
                 sink,
-                pingclair_core::encoding::DEFAULT_ZSTD_LEVEL,
-            )?)),
-        })
+                Compression::new(gzip_level),
+            ))),
+            Encoding::Zstd => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "zstd compression has been removed from Petitclair",
+            )),
+        }
     }
 
     /// The `Content-Encoding` token this encoder produces.
     pub fn token(&self) -> &'static str {
         match self {
             Self::Gzip(_) => Encoding::Gzip.token(),
-            Self::Zstd(_) => Encoding::Zstd.token(),
         }
     }
 
     fn writer(&mut self) -> &mut dyn Write {
         match self {
             Self::Gzip(encoder) => encoder,
-            Self::Zstd(encoder) => encoder.as_mut(),
         }
     }
 
@@ -118,19 +119,13 @@ impl<W: CompressedSink> ResponseEncoder<W> {
     fn take_output(&mut self) -> Vec<u8> {
         match self {
             Self::Gzip(encoder) => encoder.get_mut().drain(),
-            Self::Zstd(encoder) => encoder.get_mut().drain(),
         }
     }
 
     /// Finishes the stream, returning the trailing bytes.
-    ///
-    /// Both codings need this: gzip appends a CRC32 + length trailer, zstd an
-    /// end-of-frame marker. A body truncated before this point does not
-    /// decode.
     fn finish(self) -> std::io::Result<Vec<u8>> {
         match self {
             Self::Gzip(encoder) => encoder.finish().map(|mut sink| sink.drain()),
-            Self::Zstd(encoder) => encoder.finish().map(|mut sink| sink.drain()),
         }
     }
 }

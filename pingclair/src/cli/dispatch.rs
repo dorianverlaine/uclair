@@ -13,9 +13,8 @@
 //! knowing before changing one: the quick commands are not a separate server,
 //! they are the same server with a configuration nobody had to write down.
 
-use super::{Cli, Commands};
+use super::Commands;
 use crate::addr::{host_only, listen_for_site, upstream_hostport};
-use crate::cli::service::manage_system_service;
 use crate::paths::{DefaultConfig, resolve_config_path, resolve_default_config};
 use crate::run::run_server;
 
@@ -402,17 +401,6 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
             );
         }
 
-        Commands::Completion { shell } => {
-            use clap::CommandFactory;
-            use clap_complete::generate;
-            use clap_complete::shells::Shell;
-            let shell: Shell = shell
-                .parse()
-                .map_err(|_| anyhow::anyhow!("❌ Unknown shell `{shell}`"))?;
-            let mut command = Cli::command();
-            generate(shell, &mut command, "pingclair", &mut std::io::stdout());
-        }
-
         Commands::Environ => {
             for (key, value) in std::env::vars() {
                 println!("{key}={value}");
@@ -485,21 +473,7 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                     "release"
                 }
             );
-            println!("features: http/3, tls, acme, metrics, templates");
-        }
-
-        Commands::Manpage { directory } => {
-            use clap::CommandFactory;
-            std::fs::create_dir_all(&directory)
-                .map_err(|error| anyhow::anyhow!("❌ Cannot create {directory}: {error}"))?;
-            let man = clap_mangen::Man::new(Cli::command());
-            let mut buffer = Vec::new();
-            man.render(&mut buffer)
-                .map_err(|error| anyhow::anyhow!("❌ Failed to render man page: {error}"))?;
-            let path = std::path::Path::new(&directory).join("pingclair.1");
-            std::fs::write(&path, buffer)
-                .map_err(|error| anyhow::anyhow!("❌ Failed to write {path:?}: {error}"))?;
-            println!("✅ Man page written to {}", path.display());
+            println!("features: http/1.1, http/2, rustls");
         }
 
         Commands::Respond {
@@ -1077,8 +1051,6 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
         Commands::Version => {
             println!("v{}", env!("PINGCLAIR_VERSION"));
         }
-
-        Commands::Service { action } => manage_system_service(action)?,
     }
 
     Ok(())

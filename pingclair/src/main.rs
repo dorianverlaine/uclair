@@ -58,13 +58,8 @@ mod resource_guard;
 mod run;
 mod runtime_listeners;
 mod shutdown;
-mod systemd;
 
 use crate::cli::Cli;
-
-#[cfg(unix)]
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn main() -> anyhow::Result<()> {
     // 🧭 `pingclair` with no subcommand prints help and exits 0, like Caddy.

@@ -11,12 +11,15 @@
 //! and returned directly to synchronous control callers.
 
 use crate::control::ControlResponse;
-use crate::systemd::{
-    STATUS_RELOAD_FAILED_PREFIX, STATUS_RELOAD_IGNORED_MARKER, STATUS_RELOAD_REJECTED_PREFIX,
-    STATUS_RELOAD_REJECTED_RESTART_PREFIX, notify_systemd_status,
-};
 use pingclair_proxy::server::{ConfigApplyError, ConfigApplyErrorKind};
 use std::sync::Arc;
+
+const STATUS_RELOAD_REJECTED_RESTART_PREFIX: &str = "Reload rejected (restart required):";
+const STATUS_RELOAD_REJECTED_PREFIX: &str = "Reload rejected:";
+const STATUS_RELOAD_FAILED_PREFIX: &str = "Reload failed:";
+const STATUS_RELOAD_IGNORED_MARKER: &str = "reload ignored:";
+
+fn notify_systemd_status(_status: &str) {}
 
 /// 🔔 The reload signals, claimed before readiness.
 ///

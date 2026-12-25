@@ -19,7 +19,6 @@ use clap::{Parser, Subcommand};
 
 pub(crate) mod config;
 pub(crate) mod dispatch;
-pub(crate) mod service;
 
 /// 🧾 Parses a `Field: value` CLI argument into a header pair, like Caddy's
 /// `--header-up "X-Foo: bar"`.
@@ -79,12 +78,6 @@ pub(crate) enum Commands {
         config: Option<String>,
     },
 
-    /// Generate shell completion scripts, like `caddy completion`
-    Completion {
-        /// Shell: bash, zsh, fish, powershell, elvish
-        shell: String,
-    },
-
     /// Print this process's environment, one NAME=value per line
     ///
     /// 📌 Not `caddy environ`, which is a different question with a similar
@@ -119,13 +112,6 @@ pub(crate) enum Commands {
     /// Print build information, like `caddy build-info`
     #[command(name = "build-info")]
     BuildInfo,
-
-    /// Generate man pages, like `caddy manpage`
-    Manpage {
-        /// Directory to write the man pages into
-        #[arg(short, long)]
-        directory: String,
-    },
 
     /// Start one or more simple hard-coded HTTP servers for development
     Respond {
@@ -315,33 +301,6 @@ pub(crate) enum Commands {
 
     /// Show version information
     Version,
-
-    /// Manage the system service (Linux only)
-    Service {
-        #[command(subcommand)]
-        action: ServiceAction,
-    },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum ServiceAction {
-    /// Start the service
-    Start,
-    /// Stop the service
-    Stop,
-    /// Restart the service
-    Restart,
-    /// Reload the service
-    Reload,
-    /// Trigger a synchronous disk reload over the service control socket
-    #[command(name = "apply-reload")]
-    ApplyReload {
-        /// Path to the running instance's control socket
-        #[arg(long)]
-        socket: Option<std::path::PathBuf>,
-    },
-    /// Show service status
-    Status,
 }
 
 #[cfg(test)]

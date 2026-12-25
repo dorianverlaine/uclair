@@ -31,9 +31,6 @@ use pingora_core::server::ExecutionPhase;
 use pingora_core::server::{ShutdownSignal, ShutdownSignalWatch};
 use tokio::sync::{broadcast, watch};
 
-#[cfg(unix)]
-use crate::systemd::notify_systemd_stopping;
-
 /// ⏱️ How long a shutdown that served a request gives the transports to put
 /// queued bytes on the wire before the process exits.
 ///
@@ -149,7 +146,6 @@ pub(crate) async fn listen_for_stop(signals: StopSignals, requested: watch::Send
     // still running are the last this instance has to finish rather than the
     // first of a fresh wave.
     pingclair_proxy::readiness::mark_draining();
-    notify_systemd_stopping();
     // 🧯 The receiver lives as long as Pingora's server does; a send can only
     // fail once nothing is left to stop.
     let _ = requested.send(true);

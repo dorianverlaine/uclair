@@ -71,11 +71,12 @@ impl UpstreamTls {
             });
         }
 
-        let identity = config
-            .client_identity()
-            .map_err(|detail| UpstreamTlsError::IncompleteIdentity {
-                detail: detail.to_string(),
-            })?;
+        let identity =
+            config
+                .client_identity()
+                .map_err(|detail| UpstreamTlsError::IncompleteIdentity {
+                    detail: detail.to_string(),
+                })?;
         if identity.is_some() {
             return Err(UpstreamTlsError::Unsupported {
                 feature: "upstream client certificate",

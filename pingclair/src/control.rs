@@ -37,13 +37,13 @@ const CONTROL_SOCKET_FILENAME: &str = "control.sock";
 
 #[cfg(unix)]
 const MAX_REQUEST_BYTES: usize = 4096;
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 #[cfg(unix)]
 const SERVER_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 const CLIENT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 // MARK: - Wire Protocol
@@ -56,6 +56,7 @@ pub(crate) enum ControlRequest {
 
 impl ControlRequest {
     /// 🧾 Serializes a single-line JSON request frame.
+    #[cfg(test)]
     pub(crate) fn encode(self) -> String {
         match self {
             Self::Reload => json!({ "action": "reload" }).to_string(),
@@ -132,6 +133,7 @@ impl ControlResponse {
     }
 
     /// 🔍 Parses a tagged control verdict returned by the running server.
+    #[cfg(test)]
     pub(crate) fn decode(raw: &str) -> anyhow::Result<Self> {
         let value: Value = serde_json::from_str(raw.trim())
             .map_err(|error| anyhow::anyhow!("malformed control response JSON: {error}"))?;
@@ -196,6 +198,7 @@ impl ControlResponse {
 
 /// 📣 Prints a clear operator message for a control verdict and fails closed
 /// whenever the requested disk configuration did not become active.
+#[cfg(test)]
 pub(crate) fn render_and_check_response(response: &ControlResponse) -> anyhow::Result<()> {
     match response {
         ControlResponse::Applied {
@@ -264,6 +267,7 @@ fn resolve_server_socket_path_from(
 }
 
 /// 📂 Resolves the control socket a CLI reload client connects to.
+#[cfg(test)]
 pub(crate) fn resolve_client_socket_path(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
     let explicit_env = std::env::var(CONTROL_SOCKET_ENV).ok();
     let runtime_dir_env = std::env::var(RUNTIME_DIRECTORY_ENV).ok();
@@ -275,6 +279,7 @@ pub(crate) fn resolve_client_socket_path(explicit: Option<&Path>) -> anyhow::Res
     )
 }
 
+#[cfg(test)]
 fn resolve_client_socket_path_from(
     explicit: Option<&Path>,
     explicit_env: Option<&str>,
@@ -325,6 +330,7 @@ fn first_runtime_dir_socket(runtime_dir_env: Option<&str>) -> Option<PathBuf> {
 #[cfg(unix)]
 mod unix_impl {
     use super::*;
+    #[cfg(test)]
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -556,6 +562,7 @@ mod unix_impl {
     }
 
     /// 📡 Connects to a running Pingclair instance and triggers a synchronous disk reload.
+    #[cfg(test)]
     pub(crate) fn send_reload_request(socket_path: &Path) -> anyhow::Result<ControlResponse> {
         let mut stream = std::os::unix::net::UnixStream::connect(socket_path).map_err(|error| {
             anyhow::anyhow!(
@@ -606,7 +613,7 @@ mod unix_impl {
     }
 }
 
-pub(crate) use unix_impl::{ControlSocketListener, cleanup_bound_socket, send_reload_request};
+pub(crate) use unix_impl::{ControlSocketListener, cleanup_bound_socket};
 
 // MARK: - Unit Tests
 

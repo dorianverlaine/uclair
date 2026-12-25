@@ -35,7 +35,6 @@ prometheus.workspace = true
 async-recursion = "1.0"
 ipnet.workspace = true
 flate2 = "1.0"
-zstd = "0.14"
 arc-swap.workspace = true
 # 🔡 Client trust material arrives base64-DER in JSON, the way upstream stores
 # it; decoding happens once at startup, never on a handshake.
@@ -45,7 +44,6 @@ futures = "0.3"
 hickory-resolver.workspace = true
 
 thiserror.workspace = true
-minijinja = "3"
 chrono = "0.4"
 httpdate = "1"
 # 📤 Serializes configuration documents and cache/status payloads.

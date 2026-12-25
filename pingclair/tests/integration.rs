@@ -23,8 +23,6 @@ mod encode_trailers;
 #[path = "integration/cli_tls_validate.rs"]
 mod cli_tls_validate;
 
-#[path = "integration/idn.rs"]
-
 // 🔌 Synchronous service control-socket reload contract (#349).
 #[path = "integration/service_reload.rs"]
 mod service_reload;

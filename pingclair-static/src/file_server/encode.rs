@@ -241,33 +241,22 @@ impl FileServer {
 
     /// 🗜️ Both paths negotiate exactly the site's codings without allocating.
     pub(super) fn negotiate_encoding(&self, accept_header: Option<&str>) -> Option<&'static str> {
-        pingclair_core::encoding::negotiate_by(accept_header?, &self.config.encodings, |coding| {
-            coding.token()
-        })
-        .map(|coding| coding.token())
+        let supported: Vec<_> = self
+            .config
+            .encodings
+            .iter()
+            .copied()
+            .filter(|coding| coding.token() == "gzip")
+            .collect();
+        pingclair_core::encoding::negotiate_by(accept_header?, &supported, |coding| coding.token())
+            .map(|coding| coding.token())
     }
 
-    /// 🗜️ Both paths construct codecs with the site quality, rather than library defaults.
     pub(super) async fn compress_with(&self, input: &[u8], encoding: &str) -> Result<Vec<u8>> {
-        use async_compression::tokio::write::{BrotliEncoder, GzipEncoder, ZstdEncoder};
+        use async_compression::tokio::write::GzipEncoder;
         use tokio::io::AsyncWriteExt;
 
         let out = match encoding {
-            "br" => {
-                let mut e = BrotliEncoder::new(Vec::new());
-                e.write_all(input).await?;
-                e.shutdown().await?;
-                e.into_inner()
-            }
-            "zstd" => {
-                let mut e = ZstdEncoder::with_quality(
-                    Vec::new(),
-                    async_compression::Level::Precise(pingclair_core::encoding::DEFAULT_ZSTD_LEVEL),
-                );
-                e.write_all(input).await?;
-                e.shutdown().await?;
-                e.into_inner()
-            }
             "gzip" => {
                 let mut e = GzipEncoder::with_quality(
                     Vec::new(),

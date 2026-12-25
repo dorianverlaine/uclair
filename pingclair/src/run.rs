@@ -29,7 +29,6 @@ use crate::listen::{bind_and_fold_listeners, can_bind_automatic_http_port};
 use crate::runtime_listeners::{
     RuntimeListeners, RuntimePublisherInputs, prepare_listener_policies,
 };
-use crate::systemd::notify_systemd_ready;
 use parking_lot::RwLock;
 use pingclair_proxy::client_auth::PublishedListenerPolicy;
 use std::collections::HashMap;
@@ -436,7 +435,6 @@ pub(crate) fn run_server_with_adapter(
     // ordered `After=` it starts against a working proxy rather than a
     // half-open one.
     pingclair_proxy::readiness::mark_ready();
-    notify_systemd_ready();
 
     #[cfg(unix)]
     server.run(pingora::server::RunArgs {

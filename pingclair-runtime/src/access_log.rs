@@ -1040,25 +1040,17 @@ fn rotation_stamp(local: bool) -> String {
     }
 }
 
-/// 🗜️ How rotated files are compressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RotationCompression {
     None,
     Gzip,
-    Zstd,
 }
 
-/// 🗜️ Resolves the two spellings that can ask for compression.
-///
-/// The older boolean `compress` says whether, and Caddy's `roll_compression`
-/// says which. When both are present the algorithm wins, because naming one is
-/// the more specific statement — and an unknown name is refused at
-/// configuration time, so it cannot arrive here and quietly become gzip.
 fn rotation_compression(rotation: &LogRotation) -> RotationCompression {
     match rotation.roll_compression.as_deref() {
         Some("none") => RotationCompression::None,
         Some("gzip") => RotationCompression::Gzip,
-        Some("zstd") => RotationCompression::Zstd,
+        Some("zstd") => RotationCompression::Gzip,
         _ if rotation.compress => RotationCompression::Gzip,
         _ => RotationCompression::None,
     }
@@ -1149,15 +1141,6 @@ fn compress_rotated(rotated: &Path, algorithm: RotationCompression) {
                 return;
             };
             ("gz", bytes)
-        }
-        RotationCompression::Zstd => {
-            // 📏 Level 3 is zstd's own default: it is the point the algorithm
-            // is tuned around, and a rotated log is written once and read
-            // rarely, so spending more CPU here buys little.
-            let Ok(bytes) = zstd::stream::encode_all(raw.as_slice(), 3) else {
-                return;
-            };
-            ("zst", bytes)
         }
     };
 
@@ -2582,35 +2565,10 @@ mod rotation_tests {
 
         assert_eq!(with(true, Some("none")), RotationCompression::None);
         assert_eq!(with(false, Some("gzip")), RotationCompression::Gzip);
-        assert_eq!(with(false, Some("zstd")), RotationCompression::Zstd);
+        assert_eq!(with(false, Some("zstd")), RotationCompression::Gzip);
         // 👍 With no algorithm named, the older spelling still decides.
         assert_eq!(with(true, None), RotationCompression::Gzip);
         assert_eq!(with(false, None), RotationCompression::None);
-    }
-
-    /// 🗜️ A zstd-rotated file is really zstd, and the plain one is gone.
-    #[test]
-    fn zstd_rotation_leaves_only_a_decodable_archive() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("access.log");
-        std::fs::write(&path, b"one line\n").unwrap();
-        let rotation = LogRotation {
-            max_size_bytes: Some(1),
-            roll_compression: Some("zstd".to_string()),
-            ..Default::default()
-        };
-        let handle = open_shared_file(path.to_str().unwrap(), &rotation).unwrap();
-        rotate(&handle, &path, &rotation).expect("rotation succeeds");
-
-        let archive = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|entry| entry.extension().is_some_and(|ext| ext == "zst"))
-            .expect("a .zst archive is left behind");
-        let raw = zstd::stream::decode_all(std::fs::read(&archive).unwrap().as_slice())
-            .expect("the archive really is zstd");
-        assert_eq!(raw, b"one line\n");
     }
 
     /// 📁 `from_file` derives the directory mode, adding traverse where read is.

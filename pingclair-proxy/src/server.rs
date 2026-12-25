@@ -10688,8 +10688,6 @@ use route_collectors::{
     collect_request_body_timeouts, collect_response_replace_plans, collect_reverse_proxies,
     collect_subrequest_plans, guard_matcher_request,
 };
-#[cfg(test)]
-use route_collectors::{go_layout_to_chrono, normalize_filter_calls};
 
 // MARK: - P0 Regression Tests
 //
@@ -10865,8 +10863,6 @@ mod gzip_type_tests {
 #[cfg(test)]
 mod caddy_parity_tests;
 
-#[cfg(test)]
-mod template_tests;
 #[cfg(test)]
 mod upstream_error_retry_tests;
 
