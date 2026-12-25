@@ -1,0 +1,42 @@
+[package]
+name = "uclair-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Core library for Pingclair web server"
+
+[dependencies]
+ipnet.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+http.workspace = true
+
+# Router
+regex = "1"
+base64 = "0.23"  # Decoding Basic auth credentials
+matchit = "0.9"  # Radix tree router
+uclair-tls = { path = "../uclair-tls" }
+
+
+[dev-dependencies]
+tempfile = "3"
+divan = "0.1.21"
+
+# ⚡ Divan owns `main`, so the libtest harness must stay out of the way.
+[[bench]]
+name = "router"
+harness = false
+
+[[bench]]
+name = "percent"
+harness = false
+
+[lints]
+workspace = true

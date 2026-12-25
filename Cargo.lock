@@ -779,88 +779,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "pingclair"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "futures-core",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "pingclair-core",
- "pingclair-static",
- "pingclair-tls",
- "rustls",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "pingclair-core"
-version = "0.0.0"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "divan",
- "http",
- "ipnet",
- "matchit",
- "pingclair-tls",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "pingclair-static"
-version = "0.0.0"
-dependencies = [
- "async-compression",
- "bytes",
- "flate2",
- "http",
- "httpdate",
- "mime_guess",
- "percent-encoding",
- "pingclair-core",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "pingclair-tls"
-version = "0.0.0"
-dependencies = [
- "arc-swap",
- "base64 0.22.1",
- "http",
- "parking_lot",
- "rcgen",
- "ring",
- "rustls",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "x509-parser",
-]
-
-[[package]]
 name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1359,6 +1277,88 @@ dependencies = [
  "thread_local",
  "tracing",
  "tracing-core",
+]
+
+[[package]]
+name = "uclair"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "futures-core",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "uclair-core",
+ "uclair-static",
+ "uclair-tls",
+]
+
+[[package]]
+name = "uclair-core"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "divan",
+ "http",
+ "ipnet",
+ "matchit",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uclair-tls",
+]
+
+[[package]]
+name = "uclair-static"
+version = "0.0.0"
+dependencies = [
+ "async-compression",
+ "bytes",
+ "flate2",
+ "http",
+ "httpdate",
+ "mime_guess",
+ "percent-encoding",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uclair-core",
+]
+
+[[package]]
+name = "uclair-tls"
+version = "0.0.0"
+dependencies = [
+ "arc-swap",
+ "base64 0.22.1",
+ "http",
+ "parking_lot",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "x509-parser",
 ]
 
 [[package]]

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "pingclair",
-    "pingclair-core",
-    "pingclair-static",
-    "pingclair-tls",
+    "uclair",
+    "uclair-core",
+    "uclair-static",
+    "uclair-tls",
 ]
 
 [workspace.package]
