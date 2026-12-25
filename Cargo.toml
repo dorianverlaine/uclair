@@ -54,7 +54,7 @@ toml = "1"
 idna = "1.1.0"
 
 # TLS / certificates
-rustls = { version = "0.23", features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rcgen = { version = "0.14", features = ["x509-parser"] }
 x509-parser = "0.18"
 # HTTP

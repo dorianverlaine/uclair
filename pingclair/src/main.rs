@@ -76,7 +76,7 @@ fn main() -> anyhow::Result<()> {
     // panics on the first TLS handshake without an explicit default.
     // `install_default` returns Err if a provider is already installed (e.g. by
     // a library we depend on); that is fine, so the result is discarded.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     // 🧾 Parsed before tracing is installed, because `--verbose` decides what
     // the subscriber is allowed to emit. `Cli::parse()` exits on `--help` and
