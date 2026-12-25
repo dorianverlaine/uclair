@@ -10,7 +10,7 @@ permissions:
 jobs:
   changed:
     name: Detect changed areas
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     outputs:
       rust: ${{ steps.detect.outputs.rust }}
       workflows: ${{ steps.detect.outputs.workflows }}
@@ -49,52 +49,29 @@ jobs:
             echo "rust=$rust"
             echo "workflows=$workflows"
             echo "docs=$docs"
-            echo "docker=$docker"
           } >> "$GITHUB_OUTPUT"
 
   lint:
     name: Format & lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     needs: changed
     if: ${{ needs.changed.outputs.rust == 'true' || needs.changed.outputs.workflows == 'true' }}
     timeout-minutes: 30
-    # 🧊 The build environment is an image, not a list of apt packages: the same
-    # one the other Linux builders use, so their artifacts are interchangeable.
-    container:
-      image: ghcr.io/dorianverlaine/pingclair-builder:v1
+    # 🧊 This fork runs CI on GitHub-hosted ARM64 runners directly; it carries
+    # no builder image and no Docker/container step.
     defaults:
       run:
-        # 🐚 A container job's default shell is the image's `/bin/sh`, which on
-        # Ubuntu is dash: `set -o pipefail` there is an illegal option, and a
-        # step written for the runner's bash dies on its first line. The image
-        # ships bash, so the job says so once instead of every step remembering.
         shell: bash
-        working-directory: /workspace/pingclair
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # 📌 Paths are part of every cache key, so the checkout is moved to the
-      # path the image fixes (/workspace/pingclair) instead of building wherever
-      # this runner happens to mount the workspace.
-      - name: Place the checkout at the image's workspace path
-        run: |
-          set -euo pipefail
-          # 🔑 `--no-preserve=ownership`: the mounted workspace belongs to the
-          # runner's user, and a copy that keeps that ownership is a tree the
-          # root-run container cannot read with git —
-          # `fatal: detected dubious ownership in repository at '/workspace/pingclair'`.
-          # Root builds root's copy.
-          cp -a --no-preserve=ownership "${GITHUB_WORKSPACE}/." /workspace/pingclair/
+      - uses: ./.github/actions/setup-linux-deps
 
       - uses: ./.github/actions/setup-ci
 
       - name: Make sure the pinned toolchain has rustfmt and clippy
-        # 🧰 On a pull request bumping the toolchain, `:v1` still holds the
-        # previous release until merge, so install the pinned toolchain itself
-        # before ensuring the lint components exist. Both commands are no-ops
-        # once `:v1` is republished on `main`.
         run: |
           set -euo pipefail
           toolchain="$(just --evaluate rust)"
@@ -103,10 +80,9 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-cache
         with:
-          target: x86_64-unknown-linux-gnu
+          target: aarch64-unknown-linux-gnu
           profile: dev
           cache-scope: rust-ci-lint
-          cargo-home: /usr/local/cargo
           # 🧊 The shared cache; the action itself refuses it on pull requests,
           # where the empty secrets leave the Actions cache in place anyway.
           r2-endpoint: ${{ vars.R2_CACHE_ENDPOINT }}
@@ -137,33 +113,22 @@ jobs:
         run: just lint
 
       - uses: ./.github/actions/check-clean-worktree
-        with:
-          # 🔍 The build happened in the image's copy of the checkout, so that
-          # is the tree whose leftovers matter. The mounted workspace is owned by
-          # the runner's user and git refuses to read it as root anyway.
-          worktree: /workspace/pingclair
 
   tests:
     name: Tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     needs: changed
     if: ${{ needs.changed.outputs.rust == 'true' || needs.changed.outputs.workflows == 'true' }}
     timeout-minutes: 45
-    container:
-      image: ghcr.io/dorianverlaine/pingclair-builder:v1
     defaults:
       run:
         shell: bash
-        working-directory: /workspace/pingclair
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Place the checkout at the image's workspace path
-        run: |
-          set -euo pipefail
-          cp -a --no-preserve=ownership "${GITHUB_WORKSPACE}/." /workspace/pingclair/
+      - uses: ./.github/actions/setup-linux-deps
 
       - uses: ./.github/actions/setup-ci
 
@@ -176,10 +141,9 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-cache
         with:
-          target: x86_64-unknown-linux-gnu
+          target: aarch64-unknown-linux-gnu
           profile: ci-test
           cache-scope: rust-ci-tests
-          cargo-home: /usr/local/cargo
           r2-endpoint: ${{ vars.R2_CACHE_ENDPOINT }}
           r2-bucket: ${{ vars.R2_CACHE_BUCKET }}
           r2-access-key-id: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
@@ -193,17 +157,15 @@ jobs:
       - name: Run tests
         # 🎯 Naming both `--cargo-profile ci-test` and the host target aligns
         # this job uses the same profile and target as the CI archives.
-        run: scripts/run-ci-tests.sh --cargo-profile ci-test --target x86_64-unknown-linux-gnu
+        run: scripts/run-ci-tests.sh --cargo-profile ci-test --target aarch64-unknown-linux-gnu
 
       - uses: ./.github/actions/check-clean-worktree
-        with:
-          worktree: /workspace/pingclair
 
   results:
     name: CI results (required)
     needs: [changed, lint, tests]
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Summarize
         shell: bash

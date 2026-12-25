@@ -4,10 +4,9 @@
 
 # 🧪 Run the nextest suite once; every enabled test must pass.
 #
-# 📌 Arguments are passed straight to nextest, which is how CI names the host
-# target explicitly: without `--target`, cargo puts a bare target directory
-# (`…/ci-test`) beside the archive job's (`…/x86_64-unknown-linux-gnu/ci-test`),
-# and the two then share no Rust artifacts at all.
+# 📌 Arguments are passed straight to nextest. CI names the host target
+# explicitly so the target directory and cache keys use the same architecture
+# triple; the fork runs its CI on GitHub-hosted ARM64 runners.
 
 set -Eeuo pipefail
 

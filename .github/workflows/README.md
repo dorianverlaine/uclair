@@ -25,9 +25,8 @@ one required status.
 | `blob-size-policy.yml` | workflow_call | 512 KB blob budget with allowlist |
 | `codeql.yml` | weekly schedule, dispatch | Advisory CodeQL analysis, outside the merge gate |
 
-Pingclair's builder image `ghcr.io/dorianverlaine/pingclair-builder:v1` is
-used by the surviving container jobs. The fork no longer rebuilds that image;
-a future Docker/CI toolchain change needs its own workflow again.
+All jobs run on GitHub-hosted `ubuntu-24.04-arm` runners. The fork has no
+Docker/container step and does not use the upstream builder image.
 
 ## Local gate
 
