@@ -29,8 +29,6 @@ use pingclair_core::config::Encoding;
 use pingora_core::modules::http::{HttpModule, HttpModuleBuilder, HttpModuleCtx, Module};
 use pingora_core::{Error, ErrorType};
 use pingora_http::ResponseHeader;
-use tokio_quiche::quiche;
-use tokio_quiche::quiche::h3::NameValue;
 
 use crate::encoding::{ResponseEncoder, stream_chunk};
 use crate::http_policy::ResponseContent;
@@ -181,17 +179,6 @@ pub(crate) fn vary_on_accept_encoding(header: &mut ResponseHeader) -> pingora_co
     Ok(())
 }
 
-/// 🧊 The same rule for a bare header map, which is what the HTTP/3 path
-/// assembles its local responses in before they become an H3 header list.
-pub(crate) fn vary_map_on_accept_encoding(headers: &mut http::HeaderMap) {
-    if !vary_covers_accept_encoding(headers) {
-        headers.append(
-            http::header::VARY,
-            http::HeaderValue::from_static("Accept-Encoding"),
-        );
-    }
-}
-
 /// 🔎 Whether `Vary` already names `Accept-Encoding`, or is `*`.
 pub(crate) fn vary_covers_accept_encoding(headers: &http::HeaderMap) -> bool {
     field_tokens(headers, "vary")
@@ -208,14 +195,6 @@ pub(crate) fn vary_on_accept(header: &mut ResponseHeader) -> pingora_core::Resul
     }
     header.append_header("Vary", "Accept")?;
     Ok(())
-}
-
-/// 🧭 The same rule for a bare header map, which is what the HTTP/3 path
-/// assembles its local responses in before they become an H3 header list.
-pub(crate) fn vary_map_on_accept(headers: &mut http::HeaderMap) {
-    if !vary_covers_accept(headers) {
-        headers.append(http::header::VARY, http::HeaderValue::from_static("Accept"));
-    }
 }
 
 /// 🔎 Whether `Vary` already names `Accept`, or is `*`.
@@ -274,23 +253,6 @@ pub(crate) fn forbids_transform(header: &ResponseHeader) -> bool {
 /// 🧊 Encoding is part of the cache key even when this client receives identity.
 pub(crate) fn should_vary(config: &pingclair_core::config::ServerConfig, status: u16) -> bool {
     !config.encodings.is_empty() && status >= 200
-}
-
-/// 🧊 Preserves every H3 Vary member while reserving the encoding cache key.
-pub(crate) fn vary_h3_on_accept_encoding(headers: &mut Vec<quiche::h3::Header>) {
-    if !vary_h3_covers_accept_encoding(headers) {
-        headers.push(quiche::h3::Header::new(b"vary", b"Accept-Encoding"));
-    }
-}
-
-/// 🧊 Preserves a static response's existing cache key even when encode is disabled.
-pub(crate) fn vary_h3_covers_accept_encoding(headers: &[quiche::h3::Header]) -> bool {
-    headers
-        .iter()
-        .filter(|header| header.name().eq_ignore_ascii_case(b"vary"))
-        .filter_map(|header| std::str::from_utf8(header.value()).ok())
-        .flat_map(|value| value.split(','))
-        .any(|token| token.trim() == "*" || token.trim().eq_ignore_ascii_case("accept-encoding"))
 }
 
 /// 🗜️ Response facts borrow final headers, so policy does not require a second header map.
@@ -358,87 +320,6 @@ pub(crate) fn eligible(
     )
 }
 
-fn h3_header<'a>(headers: &'a [quiche::h3::Header], name: &[u8]) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|header| header.name().eq_ignore_ascii_case(name))
-        .and_then(|header| std::str::from_utf8(header.value()).ok())
-}
-
-/// 🗜️ H3 borrows its wire headers rather than cloning them into an HTTP/1 header map.
-pub(crate) fn eligible_h3(
-    config: &pingclair_core::config::ServerConfig,
-    policy: &pingclair_core::encoding::EncodePolicy,
-    headers: &[quiche::h3::Header],
-) -> bool {
-    eligible_facts(
-        config,
-        policy,
-        EncodingFacts {
-            status: h3_header(headers, b":status")
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(502),
-            content_type: h3_header(headers, b"content-type").unwrap_or(""),
-            length: h3_header(headers, b"content-length").and_then(|value| value.parse().ok()),
-            full: full_representation(
-                http::StatusCode::from_u16(
-                    h3_header(headers, b":status")
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(502),
-                )
-                .unwrap_or(http::StatusCode::BAD_GATEWAY),
-                headers
-                    .iter()
-                    .any(|header| header.name().eq_ignore_ascii_case(b"content-range")),
-            ),
-            encoded: headers
-                .iter()
-                .any(|header| header.name().eq_ignore_ascii_case(b"content-encoding")),
-            no_transform: headers
-                .iter()
-                .filter(|header| header.name().eq_ignore_ascii_case(b"cache-control"))
-                .filter_map(|header| std::str::from_utf8(header.value()).ok())
-                .flat_map(|value| value.split(','))
-                .any(|token| token.trim().eq_ignore_ascii_case("no-transform")),
-        },
-        |name, patterns| {
-            headers
-                .iter()
-                .filter(|header| header.name().eq_ignore_ascii_case(name.as_bytes()))
-                .filter_map(|header| std::str::from_utf8(header.value()).ok())
-                .any(|value| {
-                    patterns.is_empty() || patterns.iter().any(|pattern| pattern.matches(value))
-                })
-        },
-    )
-}
-
-/// 🏷️ Final policy headers must describe the encoded bytes, including policy-supplied ETags.
-pub(crate) fn reencode_h3_headers(headers: &mut Vec<quiche::h3::Header>, coding: &'static str) {
-    headers.retain(|header| {
-        ![
-            "content-length",
-            "content-digest",
-            "repr-digest",
-            "digest",
-            "content-md5",
-        ]
-        .iter()
-        .any(|name| header.name().eq_ignore_ascii_case(name.as_bytes()))
-    });
-    for header in headers.iter_mut() {
-        if header.name().eq_ignore_ascii_case(b"etag")
-            && let Some(weak) = weak_etag(header.value())
-        {
-            *header = quiche::h3::Header::new(b"etag", weak.as_bytes());
-        }
-    }
-    headers.push(quiche::h3::Header::new(
-        b"content-encoding",
-        coding.as_bytes(),
-    ));
-}
-
 /// 🏷️ Re-encoded bytes cannot retain the origin's strong byte validator.
 fn weak_etag(value: &[u8]) -> Option<http::HeaderValue> {
     if value.starts_with(b"W/") {
@@ -481,29 +362,6 @@ pub(crate) fn prepare_rewritten_headers(
     }
     drop_integrity_fields(response);
     weaken_etag(response)
-}
-
-/// 🧹 H3 twin of [`prepare_rewritten_headers`]: strips stale digests and length before sending (#360).
-pub(crate) fn prepare_rewritten_h3_headers(
-    headers: &mut Vec<quiche::h3::Header>,
-    length_preserving: bool,
-) {
-    headers.retain(|header| {
-        let name = header.name();
-        if !length_preserving && name.eq_ignore_ascii_case(b"content-length") {
-            return false;
-        }
-        !["content-digest", "repr-digest", "digest", "content-md5"]
-            .iter()
-            .any(|dropped| name.eq_ignore_ascii_case(dropped.as_bytes()))
-    });
-    for header in headers.iter_mut() {
-        if header.name().eq_ignore_ascii_case(b"etag")
-            && let Some(weak) = weak_etag(header.value())
-        {
-            *header = quiche::h3::Header::new(b"etag", weak.as_bytes());
-        }
-    }
 }
 
 pub(crate) fn drop_integrity_fields(header: &mut ResponseHeader) {

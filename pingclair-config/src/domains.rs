@@ -861,7 +861,7 @@ mod tests {
 
         例子.ｉｎｔｅｒｎａｌ {
             tls {
-                http3 off
+                default_sni 例子.ｉｎｔｅｒｎａｌ
             }
             respond "local-options"
         }
@@ -914,7 +914,7 @@ mod tests {
             Some("xn--fsqu00a.internal")
         );
         let opts_tls = local_with_opts.tls.as_ref().unwrap();
-        assert!(opts_tls.internal && !opts_tls.auto && !opts_tls.http3);
+        assert!(opts_tls.internal && !opts_tls.auto);
 
         let app_site = &compiled.servers[2];
         let HandlerConfig::Pipeline { handlers } = &app_site.routes[0].handler else {

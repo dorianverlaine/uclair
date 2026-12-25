@@ -5,14 +5,14 @@
 //!
 //! Startup, Admin `/load`, and signal reload used to derive different pieces
 //! of listener policy. That made a successful reload weaker than startup: the
-//! route changed while client authentication, H3, resumption, or Admin access
+//! route changed while client authentication, resumption, or Admin access
 //! stayed behind. This module owns the common preparation step and the only
 //! post-start publication path.
 //!
 //! 🏗️ An admin-only process can publish its first plaintext listener generation.
 //! Later topology changes and first TLS listeners remain restart-required:
 //! Pingora cannot add services to its running server, and a separate TCP-only
-//! service must never pretend to provide the startup TLS and H3 safeguards.
+//! service must never pretend to provide the startup TLS safeguards.
 //! Encrypted topology changes need every transport prepared and rolled back
 //! together before this restriction can be lifted.
 
@@ -70,7 +70,6 @@ struct StartupTlsPolicy {
     acme_ca: Option<String>,
     acme_ca_roots: Vec<String>,
     preferred_chains: Option<pingclair_core::config::PreferredChains>,
-    http3: bool,
     dns_challenge: Option<DnsChallengeConfig>,
 }
 
@@ -82,7 +81,7 @@ pub(crate) struct PreparedListenerPolicy {
     pub(crate) is_https: bool,
     /// 🏷️ Certificate name used when ClientHello carries no SNI.
     pub(crate) default_sni: Option<String>,
-    /// 🪪 Parsed trust stores and SNI policy shared by TCP and QUIC.
+    /// 🪪 Parsed trust stores and SNI policy shared by TCP and TLS.
     pub(crate) client_auth: Arc<ClientAuthTable>,
     proxy_protocol: bool,
     tls_names: HashSet<String>,
@@ -145,7 +144,6 @@ impl PreparedListenerPolicy {
                     acme_ca: tls.and_then(|tls| tls.ca.clone()),
                     acme_ca_roots: tls.map(|tls| tls.ca_roots.clone()).unwrap_or_default(),
                     preferred_chains: tls.and_then(|tls| tls.preferred_chains.clone()),
-                    http3: tls.is_some_and(|tls| tls.http3),
                     dns_challenge: tls.and_then(|tls| tls.dns_challenge.clone()),
                 };
                 for name in &names {
@@ -219,7 +217,6 @@ pub(crate) struct RuntimeListeners {
     layer4: Arc<crate::layer4::Runtime>,
     pub(crate) port_proxies: Arc<RwLock<HashMap<String, PingclairProxy>>>,
     pub(crate) tls_manager: Arc<TlsManager>,
-    pub(crate) h3_cert_table: Option<Arc<pingclair_proxy::quic::CertTable>>,
     pub(crate) admin_policy: Arc<AdminPolicy>,
     pub(crate) listener_policies: RwLock<HashMap<String, Arc<PublishedListenerPolicy>>>,
     pub(crate) automatic_http_available: bool,
@@ -237,7 +234,6 @@ pub(crate) struct RuntimePublisherInputs {
     pub(crate) bootstrap: BootstrapRuntime,
     pub(crate) port_proxies: Arc<RwLock<HashMap<String, PingclairProxy>>>,
     pub(crate) tls_manager: Arc<TlsManager>,
-    pub(crate) h3_cert_table: Option<Arc<pingclair_proxy::quic::CertTable>>,
     pub(crate) admin_policy: Arc<AdminPolicy>,
     pub(crate) listener_policies: HashMap<String, Arc<PublishedListenerPolicy>>,
     pub(crate) automatic_http_available: bool,
@@ -255,7 +251,6 @@ impl RuntimeListeners {
             layer4: inputs.layer4,
             port_proxies: inputs.port_proxies,
             tls_manager: inputs.tls_manager,
-            h3_cert_table: inputs.h3_cert_table,
             admin_policy: inputs.admin_policy,
             listener_policies: RwLock::new(inputs.listener_policies),
             #[cfg(unix)]
@@ -325,7 +320,7 @@ impl RuntimeListeners {
                 .collect();
             return Err(ConfigApplyError::restart_required(format!(
                 "listener topology changed (added: {added:?}, removed: {removed:?}); restart \
-                 Pingclair to rebuild H1, H2, H3, and TLS together"
+                 Pingclair to rebuild H1, H2, and TLS together"
             )));
         }
 
@@ -356,8 +351,8 @@ impl RuntimeListeners {
             }
             if !next_policy.tls_names.is_subset(&current_policy.tls_names) {
                 return Err(ConfigApplyError::restart_required(format!(
-                    "listener {address} adds a TLS hostname; certificate and H3 domain topology \
-                     are created at startup"
+                    "listener {address} adds a TLS hostname; certificate domain topology is \
+                     created at startup"
                 )));
             }
             for (name, next_tls) in &next_policy.startup_tls {
@@ -366,7 +361,7 @@ impl RuntimeListeners {
                 {
                     return Err(ConfigApplyError::restart_required(format!(
                         "site {name} changes TLS automation, ACME issuer options (`ca`, `ca_roots`, \
-                         `preferred_chains`), manual certificate source, or HTTP/3 policy"
+                         `preferred_chains`), or manual certificate source"
                     )));
                 }
             }
@@ -445,31 +440,6 @@ impl ConfigPublisher for RuntimeListeners {
         self.ensure_hot_compatible(&current, config, &next)?;
         let prepared_l4 = crate::layer4::prepare(config, &self.layer4, next.keys().cloned())?;
         let prepared_manual_certs = self.prepare_manual_certs(config)?;
-        let previous_manual_names: Vec<String> = current
-            .config
-            .servers
-            .iter()
-            .filter(|server| {
-                server
-                    .tls
-                    .as_ref()
-                    .is_some_and(|tls| tls.cert.is_some() && tls.key.is_some())
-            })
-            .flat_map(crate::certs::site_names)
-            .filter(|name| !name.is_empty() && *name != "_")
-            .cloned()
-            .collect();
-        let prepared_h3_certs = self
-            .h3_cert_table
-            .as_ref()
-            .map(|table| {
-                table.prepare_manual_update(
-                    previous_manual_names.iter().map(String::as_str),
-                    prepared_manual_certs.entries(),
-                )
-            })
-            .transpose()
-            .map_err(|error| ConfigApplyError::invalid(error.to_string()))?;
         // 🪵 Sites resolve named channels while building their states, including
         // the first listeners loaded through Admin. Register destinations before
         // either path builds routes so this generation can actually write to them.
@@ -524,10 +494,6 @@ impl ConfigPublisher for RuntimeListeners {
 
         self.layer4.publish(prepared_l4);
         pingclair_proxy::server::configure_response_cache(&config.servers);
-        // 📦 Every reader keeps its published generation while the next is installed.
-        if let (Some(table), Some(prepared)) = (&self.h3_cert_table, prepared_h3_certs) {
-            table.publish_manual_update(prepared);
-        }
         self.tls_manager.publish_manual_certs(prepared_manual_certs);
         // 🌐 Republish the names a public CA may be asked about. Without this a
         // reload that adds a `tls auto` site would fail closed forever — the

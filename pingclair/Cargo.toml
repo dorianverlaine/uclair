@@ -37,9 +37,9 @@ pingclair-static = { path = "../pingclair-static" }
 pingclair-tls = { path = "../pingclair-tls" }
 pingclair-api = { path = "../pingclair-api" }
 
-# Single TLS stack: BoringSSL everywhere. quiche (HTTP/3) links BoringSSL
-# statically, so Pingora must use its boringssl backend — a second, OpenSSL
-# TLS stack in the same binary collides on libcrypto symbols (SIGBUS).
+# Single TLS stack: BoringSSL everywhere. HTTP/3 and its quiche dependency are
+# cut from Petitclair, but Pingora's listener and client_auth still use the
+# boringssl backend; switching to rustls is tracked in docs/plans/http3-cut.md.
 pingora = { workspace = true, features = ["proxy", "boringssl"] }
 boring.workspace = true
 
@@ -83,7 +83,7 @@ libc.workspace = true
 [dev-dependencies]
 hickory-resolver.workspace = true
 # default-features = false: reqwest's default-tls (native-tls) pulls in
-# openssl-sys on Linux, whose OpenSSL symbols collide with quiche's statically
+# openssl-sys on Linux, whose OpenSSL symbols collide with Pingora's statically
 # linked BoringSSL at link time (undefined SSL_CTX_ctrl etc. in CI). rustls is
 # pure Rust and has no C symbols, so it coexists with BoringSSL.
 #

@@ -12,7 +12,7 @@
 
 	# 🌐 Server-wide protocol policy and trusted proxy configuration.
 	servers {
-		protocols h1 h2 h3
+		protocols h1 h2
 
 		# ☁️ Trust Cloudflare edge IPs dynamically when proxied behind Cloudflare.
 		# trusted_proxies cloudflare

@@ -219,10 +219,6 @@ mod site_name_case;
 #[path = "integration/sni_alerts.rs"]
 mod sni_alerts;
 
-// 🔌 HTTP/3 socket binding at startup; beside this file for the same reason.
-#[path = "integration/h3_bind.rs"]
-mod h3_bind;
-
 // 🔧 Admin listener binding at startup; the same shape as the HTTP/3 case.
 #[path = "integration/admin_bind.rs"]
 mod admin_bind;
@@ -330,10 +326,6 @@ mod forwarded_identity;
 // 🔐 `Strict-Transport-Security` spelled as a `header` directive.
 #[path = "integration/strict_transport.rs"]
 mod strict_transport;
-
-// 🚫 `Alt-Svc` stays off the responses of a site with `http3 off`.
-#[path = "integration/alt_svc_opt_out.rs"]
-mod alt_svc_opt_out;
 
 // 🏠 Every address of a two-name site has a certificate.
 #[path = "integration/two_name_sites.rs"]
@@ -1335,7 +1327,6 @@ fn protocol_proxy_config(upstream_address: SocketAddr) -> String {
 /// 🌐 Builds a minimal real-proxy fixture with an explicit upstream scheme.
 fn protocol_proxy_config_url(upstream_address: String) -> String {
     serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -1394,7 +1385,6 @@ async fn test_active_health_check_removes_idle_failed_upstream() {
     let (first_address, first_task) = spawn_upstream("first").await;
     let (second_address, second_task) = spawn_upstream("second").await;
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -2005,7 +1995,6 @@ async fn test_bounded_upstream_status_retry_preserves_request_body_safety() {
         })
     };
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "client_max_body_size": 25 * 1024 * 1024,
@@ -2237,7 +2226,7 @@ async fn test_overload_and_circuit_breaker_fail_fast_and_survive_reload() {
         }
     });
     let config = serde_json::json!({
-        "global": { "http3": false, "metrics": true },
+        "global": { "metrics": true },
         "admin": { "enabled": true, "listen": "127.0.0.1:0" },
         "servers": [{
             "listen": ["127.0.0.1:0"],
@@ -2346,7 +2335,6 @@ async fn test_listener_resource_limits_reject_before_dispatch_without_hanging() 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "limits": {
@@ -2443,7 +2431,6 @@ async fn test_listener_resource_limits_reject_before_dispatch_without_hanging() 
 
     drop(server);
     let timeout_config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "limits": {
@@ -2615,7 +2602,6 @@ async fn test_streamed_limits_and_timeout_phases_are_explicit_and_bounded() {
         })
     };
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "client_max_body_size": 4000,
@@ -4114,7 +4100,6 @@ async fn test_proxy_beats_file_server_without_matcher() {
     std::fs::write(site.path().join("index.html"), "<h1>file</h1>").unwrap();
     let config = format!(
         r#"{{
-        "global": {{ "http3": false }},
         "servers": [{{
             "listen": ["127.0.0.1:0"],
             "routes": [{{
@@ -4215,7 +4200,6 @@ async fn test_trusted_proxies_control_verified_client_identity() {
     let server_config = |trusted_proxies: Vec<&str>| {
         serde_json::json!({
             "global": {
-                "http3": false,
                 "trusted_proxies": trusted_proxies
             },
             "servers": [{
@@ -4305,7 +4289,6 @@ async fn test_untrusted_forwarding_headers_are_sanitized_upstream() {
     });
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -4376,7 +4359,6 @@ async fn test_handle_path_and_outer_headers_reach_the_proxy_exchange() {
     });
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -7466,8 +7448,8 @@ async fn test_admin_config_traversal_new_listener_rolls_back() {
     assert!(server.wait_until_ready().await, "server failed to start");
     let client = no_proxy_client();
 
-    // 🚫 No new socket is attempted: all H1, H2, H3, and TLS topology
-    // changes are explicitly restart-required and roll the document back.
+    // 🚫 No new socket is attempted: all H1, H2, and TLS topology changes
+    // are explicitly restart-required and roll the document back.
     let new_listener_port = free_port();
     let new_server =
         serde_json::json!({"listen": [format!("127.0.0.1:{new_listener_port}")], "routes": []});
@@ -7551,7 +7533,7 @@ async fn test_admin_load_marks_listener_topology_restart_required() {
     assert!(!server._temp_dir.path().join("tls/autosave.json").exists());
 
     // 🔐 The same restart boundary covers a proposed TLS listener: it
-    // cannot start only TCP/ALPN while omitting its H3 and handshake policy.
+    // cannot start only TCP/ALPN while omitting its handshake policy.
     let mut tls_document = client
         .get(server.admin_url("/config"))
         .send()
@@ -7567,7 +7549,7 @@ async fn test_admin_load_marks_listener_topology_restart_required() {
             "name": "new.secure.test",
             "names": ["new.secure.test"],
             "listen": [new_addr.to_string()],
-            "tls": {"internal": true, "http3": true},
+            "tls": {"internal": true},
             "routes": [{"path": "/*", "handler": {"type": "respond", "status": 200, "body": "tls-new"}}]
         }));
     let response = client
@@ -7582,7 +7564,7 @@ async fn test_admin_load_marks_listener_topology_restart_required() {
 
     let reason = refusal["error"].as_str().unwrap_or_default();
     assert!(
-        ["H1", "H2", "H3", "TLS"]
+        ["H1", "H2", "TLS"]
             .into_iter()
             .all(|protocol| reason.contains(protocol)),
         "the restart response must name every transport being kept together: {reason}"
@@ -9008,7 +8990,7 @@ async fn test_signal_reload_switches_handler_types() {
 /// 🧱 Listener topology is an explicit restart boundary.
 ///
 /// A signal reload that names a new socket must change nothing even when that
-/// socket is free. Constructing only a side TCP listener would omit H3, mTLS,
+/// socket is free. Constructing only a side TCP listener would omit mTLS,
 /// strict Host/SNI, and resumption policy, so the safe result is restart-required.
 #[tokio::test]
 async fn test_signal_reload_marks_new_listener_restart_required() {
@@ -9780,7 +9762,6 @@ async fn test_sse_proxy_flushes_each_event_incrementally() {
     });
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -9872,7 +9853,6 @@ async fn test_sse_client_disconnect_cancels_the_upstream_exchange() {
     });
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -9951,7 +9931,6 @@ async fn test_expect_continue_round_trips_before_the_request_body() {
     });
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "limits": {
@@ -10465,7 +10444,6 @@ async fn spawn_self_signed_tls_origin(
 /// 🔐 Builds a one-route reverse proxy at `https://` with an explicit TLS block.
 fn tls_upstream_config(origin: SocketAddr, upstream_tls: serde_json::Value) -> String {
     serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -10615,8 +10593,7 @@ async fn test_an_inline_subrequest_dials_under_its_configured_tls_policy() {
     // reports whether the exchange happened at all.
     let subrequest_config = |origin: SocketAddr, upstream_tls: serde_json::Value| {
         serde_json::json!({
-            "global": { "http3": false },
-            "servers": [{
+                "servers": [{
                 "listen": ["127.0.0.1:0"],
                 "routes": [{
                     "path": "/*",
@@ -10745,7 +10722,6 @@ async fn test_active_health_check_uses_the_route_pinned_ca() {
 
     let (origin, origin_task) = spawn_self_signed_tls_origin(&certificate_pem, &key_pem, 16).await;
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -10920,7 +10896,6 @@ async fn test_exact_rate_limit_burst_headers_and_refill() {
 async fn test_proxy_protocol_and_forwarded_share_verified_identity() {
     let config = serde_json::json!({
         "global": {
-            "http3": false,
             "trusted_proxies": ["127.0.0.1/32"]
         },
         "servers": [{
@@ -11032,7 +11007,6 @@ async fn test_an_unmatched_host_is_logged_with_the_proxy_protocol_client() {
     let site_log = dir.path().join("site.log");
     let config = serde_json::json!({
         "global": {
-            "http3": false,
             "trusted_proxies": ["127.0.0.1/32"]
         },
         // 🪵 The unmatched path has no site to read a `log` block from, so its
@@ -11199,7 +11173,6 @@ async fn test_proxy_protocol_is_required_per_listener_not_process_wide() {
     // would force the direct port to reject every connection.
     let config = serde_json::json!({
         "global": {
-            "http3": false,
             "trusted_proxies": ["127.0.0.1/32"]
         },
         "servers": [{
@@ -11368,7 +11341,6 @@ async fn test_hop_by_hop_headers_do_not_reach_the_origin() {
     // silently dropping them would be worse. That behaviour has its own test.
     let (origin, origin_headers) = spawn_header_reporting_origin().await;
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -11556,7 +11528,6 @@ async fn test_fail_fast_rejection_keeps_the_downstream_connection_reusable() {
     });
 
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -12575,7 +12546,6 @@ async fn test_conflicting_length_headers_cannot_smuggle_a_second_request() {
 
     let (origin, origin_headers) = spawn_request_recording_origin().await;
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{
@@ -12650,7 +12620,6 @@ async fn test_malformed_content_length_is_rejected_before_it_reaches_the_origin(
 
     let (origin, origin_headers) = spawn_request_recording_origin().await;
     let config = serde_json::json!({
-        "global": { "http3": false },
         "servers": [{
             "listen": ["127.0.0.1:0"],
             "routes": [{

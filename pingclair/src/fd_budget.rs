@@ -7,9 +7,8 @@
 //! the keepalive pool that keeps them is not one pool: each TCP listener gets
 //! its own connector, and pingora-core 0.9.0 (`ConnectorOptions::
 //! from_server_conf`, read 2026-09-24) sizes that connector at the configured
-//! pool size times the worker threads. Each HTTP/3 port gets another connector
-//! at the plain pool size. So `:80` + `:443` + HTTP/3 on a 4-core box allows
-//! 512 × 4 × 2 + 512 = 4,608 idle upstream connections, against the 1,024
+//! pool size times the worker threads. So `:80` + `:443` on a 4-core box
+//! allows 512 × 4 × 2 = 4,096 idle upstream connections, against the 1,024
 //! descriptors a container usually starts with. When the pools fill, accepts
 //! and upstream connects start failing with `EMFILE`, far from the cause.
 //!
@@ -26,8 +25,6 @@ pub(crate) struct DescriptorReservation {
     pub(crate) worker_threads: usize,
     /// 🔌 TCP listeners, each with its own connector and listening socket.
     pub(crate) tcp_listeners: usize,
-    /// 🚀 HTTP/3 ports, each with its own connector and UDP socket.
-    pub(crate) h3_ports: usize,
     /// 🔧 Whether the admin API holds a listening socket.
     pub(crate) admin_listener: bool,
 }
@@ -36,15 +33,13 @@ impl DescriptorReservation {
     /// 🧮 The idle upstream connections every pool together may hold.
     pub(crate) fn idle_upstream_connections(&self) -> usize {
         let per_tcp_connector = self.pool_size.saturating_mul(self.worker_threads.max(1));
-        per_tcp_connector
-            .saturating_mul(self.tcp_listeners)
-            .saturating_add(self.pool_size.saturating_mul(self.h3_ports))
+        per_tcp_connector.saturating_mul(self.tcp_listeners)
     }
 
     /// 🧮 The descriptors held however little traffic arrives: the listening
     /// sockets, plus the three standard streams.
     pub(crate) fn fixed_descriptors(&self) -> usize {
-        3 + self.tcp_listeners + self.h3_ports + usize::from(self.admin_listener)
+        3 + self.tcp_listeners + usize::from(self.admin_listener)
     }
 
     /// 🧮 Everything above, before a single client connection is counted.
@@ -100,7 +95,6 @@ pub(crate) fn warn_if_over_limit(reservation: DescriptorReservation) {
         pool_size = reservation.pool_size,
         worker_threads = reservation.worker_threads,
         tcp_listeners = reservation.tcp_listeners,
-        h3_ports = reservation.h3_ports,
         "⚠️ Upstream keepalive pools can hold more file descriptors than RLIMIT_NOFILE allows; \
          raise the limit (ulimit -n / LimitNOFILE) or lower `upstream_keepalive_pool_size`"
     );
@@ -110,14 +104,13 @@ pub(crate) fn warn_if_over_limit(reservation: DescriptorReservation) {
 mod tests {
     use super::*;
 
-    /// 🎯 The case from issue #33: `:80`, `:443`, HTTP/3, admin on, 4 threads.
+    /// 🎯 The case from issue #33: `:80`, `:443`, admin on, 4 threads.
     #[test]
-    fn two_listeners_and_h3_reserve_past_a_container_default() {
+    fn two_listeners_reserve_past_a_container_default() {
         let reservation = DescriptorReservation {
             pool_size: 512,
             worker_threads: 4,
             tcp_listeners: 2,
-            h3_ports: 1,
             admin_listener: true,
         };
         assert_eq!(
@@ -126,7 +119,7 @@ mod tests {
                 reservation.fixed_descriptors(),
                 reservation.total(),
             ),
-            (512 * 4 * 2 + 512, 3 + 2 + 1 + 1, 4_608 + 7),
+            (512 * 4 * 2, 3 + 2 + 1, 4_096 + 6),
         );
     }
 
@@ -137,7 +130,6 @@ mod tests {
             pool_size: 100,
             worker_threads: 0,
             tcp_listeners: 1,
-            h3_ports: 0,
             admin_listener: false,
         };
         assert_eq!(reservation.total(), 100 + 4);

@@ -134,8 +134,7 @@ PY
     "listen": "127.0.0.1:2019"
   },
   "global": {
-    "auto_https": "off",
-    "http3": true
+    "auto_https": "off"
   },
   "servers": [
     {
@@ -161,8 +160,7 @@ PY
       "listen": ["0.0.0.0:443"],
       "tls": {
         "cert": "${run_dir}/cert.pem",
-        "key": "${run_dir}/key.pem",
-        "http3": true
+        "key": "${run_dir}/key.pem"
       },
       "error_pages": {
         "404": "${run_dir}/404.html"

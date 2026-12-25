@@ -44,12 +44,11 @@ example.com:8080 {
 	# 📂 Site root shared by `try_files` and `file_server`.
 	root * ./public
 
-	# 🔐 Manual certificate + HTTP/3 (QUIC). Switch to `tls auto` for ACME or
-	# `tls internal` for local development.
+	# 🔐 Manual certificate. Switch to `tls auto` for ACME or `tls internal`
+	# for local development.
 	tls {
 		cert /etc/pingclair/certs/example.com.pem
 		key /etc/pingclair/certs/example.com.key
-		http3
 	}
 
 	# 🔁 Expand shared response headers declared above.

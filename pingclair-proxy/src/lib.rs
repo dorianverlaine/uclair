@@ -12,7 +12,6 @@
 // MARK: - Modules
 
 mod acme_challenge;
-pub mod alt_svc;
 mod body_buffer;
 pub mod body_timeout;
 mod cache_age;
@@ -30,7 +29,6 @@ pub mod dynamic_upstream;
 pub mod encoding;
 mod error_routes;
 mod fastcgi;
-mod h3_header_deadline;
 mod header_alias;
 mod header_limits;
 pub mod header_timeout;
@@ -45,7 +43,6 @@ mod outbound_proxy_protocol;
 pub mod overload;
 pub mod proxy_protocol;
 mod proxy_status;
-pub mod quic;
 pub mod rate_limit;
 pub mod readiness;
 mod response_encoding;

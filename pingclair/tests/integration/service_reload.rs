@@ -567,9 +567,7 @@ async fn test_control_socket_invalid_manual_cert_omits_restart_required_status()
         }}
 
         https://localhost:__PINGCLAIR_TEST_TLS_PORT__ {{
-            tls {cert} {key} {{
-                http3 off
-            }}
+            tls {cert} {key}
             respond "https-active"
         }}
         "#,

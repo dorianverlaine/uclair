@@ -118,25 +118,6 @@ impl ProxyError {
             Self::ProxyInternalError => "pingclair; error=proxy_internal_error",
         }
     }
-
-    /// 🔁 Inverse of `as u8`, for the H3 path, which records the error in an
-    /// atomic on a sink shared across await points. Zero means "none".
-    pub(crate) const fn from_u8(value: u8) -> Option<Self> {
-        Some(match value {
-            1 => Self::ConnectionRefused,
-            2 => Self::ConnectionTimeout,
-            3 => Self::DestinationIpUnroutable,
-            4 => Self::TlsProtocolError,
-            5 => Self::TlsCertificateError,
-            6 => Self::HttpResponseTimeout,
-            7 => Self::ConnectionWriteTimeout,
-            8 => Self::ConnectionTerminated,
-            9 => Self::HttpProtocolError,
-            10 => Self::DestinationUnavailable,
-            11 => Self::ProxyInternalError,
-            _ => return None,
-        })
-    }
 }
 
 /// 📛 The field name, lowercase so it is valid on every transport.
@@ -145,17 +126,6 @@ pub const HEADER_NAME: &str = "proxy-status";
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 🔁 Every variant survives the atomic round trip the H3 path relies on.
-    #[test]
-    fn every_variant_round_trips_through_u8() {
-        for value in 1..=11u8 {
-            let error = ProxyError::from_u8(value).expect("a defined discriminant");
-            assert_eq!(error as u8, value);
-        }
-        assert_eq!(ProxyError::from_u8(0), None);
-        assert_eq!(ProxyError::from_u8(12), None);
-    }
 
     /// 🧯 A local exhaustion is this proxy's fault, not the backend's, even
     /// though Pingora reports it under the same `Upstream` source.

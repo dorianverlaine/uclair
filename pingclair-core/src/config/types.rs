@@ -113,9 +113,6 @@ pub struct ListenerOptions {
     /// 🔌 Whether this listener requires a PROXY protocol header before HTTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_protocol: Option<bool>,
-    /// 🌐 Whether this listener offers HTTP/3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http3: Option<bool>,
     /// 🛡️ Proxies whose forwarded client address this listener believes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_proxies: Option<Vec<String>>,
@@ -327,11 +324,6 @@ pub struct GlobalConfig {
     /// an invisible one. `None` uses Pingora's own default (128).
     #[serde(default)]
     pub upstream_keepalive_pool_size: Option<usize>,
-
-    /// Enable HTTP/3 (QUIC) listeners on HTTPS ports. Defaults to true;
-    /// set to false to serve HTTPS over TCP (HTTP/1.1 + HTTP/2) only.
-    #[serde(default = "default_bool_true")]
-    pub http3: bool,
 
     /// Worker threads **per listen service**. Pingora's default is 1, which
     /// single-threads the entire server; `None` scales to the machine's
@@ -632,7 +624,6 @@ impl Default for GlobalConfig {
             expected_underscore_headers: Vec::new(),
             listener_options: BTreeMap::new(),
             upstream_keepalive_pool_size: None,
-            http3: true,
             worker_threads: None,
             dns_refresh_secs: default_dns_refresh_secs(),
             // 🚰 `None` is "wait for in-flight requests however long they
@@ -1023,7 +1014,7 @@ pub struct LongConnectionLimits {
 }
 
 /// 🔐 Configures downstream TLS for one server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     /// 🌐 Enables automatic public certificate management.
@@ -1058,16 +1049,6 @@ pub struct TlsConfig {
     /// overriding [`GlobalConfig::preferred_chains`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_chains: Option<PreferredChains>,
-
-    /// 🚀 Serves this site over HTTP/3.
-    ///
-    /// 🌐 Defaults to true, like the global switch: whether a QUIC listener
-    /// exists at all is decided by [`GlobalConfig::http3`] (the `servers {
-    /// protocols … }` list), and this field is the per-site opt-out. Defaulting
-    /// it to false made "did not say" indistinguishable from "turned it off",
-    /// which is why the option used to do nothing at all — see issue #72.
-    #[serde(default = "default_bool_true")]
-    pub http3: bool,
 
     /// 🪪 Mutual TLS: what to ask of the client's own certificate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3630,32 +3611,6 @@ pub struct AccessControlConfig {
     pub denied_user_agents: Vec<String>,
 }
 
-/// 🌐 The hand-written default exists for one field: `http3` is on unless a
-/// site turns it off, and a derived `Default` would say false. `#[serde(default
-/// = "default_bool_true")]` covers the JSON path, but the compiler builds a
-/// site's TLS config from `TlsConfig::default()` before merging the directives
-/// into it, so the two have to agree or "did not say" turns into "turned off"
-/// before the configuration is even compiled.
-impl Default for TlsConfig {
-    fn default() -> Self {
-        Self {
-            auto: false,
-            internal: false,
-            cert: None,
-            key: None,
-            acme_email: None,
-            ca: None,
-            ca_roots: Vec::new(),
-            preferred_chains: None,
-            http3: true,
-            client_auth: None,
-            dns_challenge: None,
-            default_sni: None,
-            renewal_window_ratio: None,
-        }
-    }
-}
-
 fn default_lb_strategy() -> String {
     // 🌐 Caddy's documented default for `lb_policy` is `random`, and this field
     // is the same decision one layer down: a configuration that names no policy
@@ -4535,19 +4490,6 @@ mod tests {
                 "expected invalid proxy_protocol to fail closed: {invalid}"
             );
         }
-    }
-
-    #[test]
-    fn test_global_http3_defaults_to_true() {
-        assert!(GlobalConfig::default().http3);
-        assert!(GlobalConfig::default().trusted_proxies.is_empty());
-
-        // Configs written before the switch existed must keep H3 enabled.
-        let legacy: GlobalConfig = serde_json::from_str(r#"{"email":null}"#).unwrap();
-        assert!(legacy.http3);
-
-        let disabled: GlobalConfig = serde_json::from_str(r#"{"http3":false}"#).unwrap();
-        assert!(!disabled.http3);
     }
 
     // ---- Matcher serialization ----

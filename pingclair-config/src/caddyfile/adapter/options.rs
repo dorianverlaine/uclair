@@ -764,9 +764,11 @@ pub(super) fn expand_servers_block(
                     options.proxy_protocol = Some(parse_listener_wrappers_child(child)?);
                 }
                 "protocols" => {
+                    // 🧭 H1 and H2 are always available in this build; there
+                    // is no protocol set left to toggle. The directive is
+                    // still validated so a config asking for HTTP/3 is refused.
                     let mut protocols = Vec::new();
                     parse_protocols(&child.args, &mut protocols)?;
-                    options.http3 = Some(protocols.contains(&Protocol::H3));
                 }
                 "trusted_proxies" => {
                     let mut seen = options.trusted_proxies.is_some()
@@ -1183,7 +1185,6 @@ fn parse_protocols(args: &[String], into: &mut Vec<Protocol>) -> Result<(), Adap
         match arg.to_lowercase().as_str() {
             "h1" => into.push(Protocol::H1),
             "h2" => into.push(Protocol::H2),
-            "h3" => into.push(Protocol::H3),
             other => {
                 return Err(AdapterError::InvalidArgument(
                     "protocols".into(),

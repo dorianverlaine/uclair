@@ -351,7 +351,6 @@ fn merge_globals(
         expected_underscore_headers,
         listener_options,
         upstream_keepalive_pool_size,
-        http3,
         worker_threads,
         dns_refresh_secs,
         grace_period_secs,
@@ -476,14 +475,6 @@ fn merge_globals(
     if grace_period_secs.is_some() {
         claims.claim("grace_period_secs", path)?;
         into.grace_period_secs = grace_period_secs;
-    }
-
-    // 🛡️ A restriction wins over permission. `protocols h1 h2` in any file
-    // disables HTTP/3 for the whole configuration, because the operator asking
-    // for a protocol to be off in one file and getting it on is the failure
-    // that matters; the reverse is merely surprising.
-    if !http3 {
-        into.http3 = false;
     }
 
     // 🛡️ An ordered list, so it cannot accumulate the way the network lists
@@ -1423,7 +1414,6 @@ mod tests {
                     cert /etc/ssl/cert.pem
                     key /etc/ssl/key.pem
                     acme_email admin@example.com
-                    http3
                 }
                 respond "OK"
             }
@@ -1434,7 +1424,6 @@ mod tests {
         assert_eq!(tls.cert.as_deref(), Some("/etc/ssl/cert.pem"));
         assert_eq!(tls.key.as_deref(), Some("/etc/ssl/key.pem"));
         assert_eq!(tls.acme_email.as_deref(), Some("admin@example.com"));
-        assert!(tls.http3);
     }
 
     #[test]
@@ -2836,10 +2825,6 @@ mod directory_merge_tests {
         assert_eq!(
             merged.global.dns_refresh_secs, 90,
             "dns_refresh was dropped"
-        );
-        assert!(
-            !merged.global.http3,
-            "`protocols h1 h2` was dropped, so HTTP/3 stayed on"
         );
         assert_eq!(
             merged.global.expected_underscore_headers,

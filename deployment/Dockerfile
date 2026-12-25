@@ -26,7 +26,7 @@ COPY pingclair-static/Cargo.toml ./pingclair-static/
 COPY pingclair-tls/Cargo.toml ./pingclair-tls/
 
 # 🧊 Pre-compile external and vendored dependencies in their own layer so
-# source-only edits reuse BoringSSL, quiche, jemalloc, and Pingora from the
+# source-only edits reuse BoringSSL, jemalloc, and Pingora from the
 # BuildKit cache; `cargo clean -p` removes the stub workspace units cleanly
 # across Cargo target-directory layouts.
 RUN mkdir -p pingclair/src pingclair-core/benches pingclair-l4/benches \

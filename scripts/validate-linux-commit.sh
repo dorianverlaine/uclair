@@ -178,9 +178,6 @@ cat >"${smoke_config}" <<JSON
     "enabled": true,
     "listen": "127.0.0.1:${admin_port}"
   },
-  "global": {
-    "http3": false
-  },
   "servers": [{
     "listen": ["127.0.0.1:${http_port}"],
     "routes": [{

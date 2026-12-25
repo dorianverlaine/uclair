@@ -44,9 +44,6 @@ regex = "1"
 futures = "0.3"
 hickory-resolver.workspace = true
 
-# HTTP/3 (QUIC) — tokio-quiche owns the transport and re-exports the quiche
-# this crate's HTTP/3 layer is written against; see the workspace manifest.
-tokio-quiche.workspace = true
 boring.workspace = true
 # 🪪 Only `client_auth.rs` reaches past `boring`, and only to turn on
 # BoringSSL's SSL-client purpose check; see the note in the workspace manifest.

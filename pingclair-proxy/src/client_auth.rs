@@ -395,8 +395,6 @@ impl ListenerSecuritySnapshot {
 pub struct PublishedListenerPolicy {
     current: ArcSwap<ListenerGeneration>,
     client_auth_reload_capable: bool,
-    /// 🏷️ Startup-only certificate name for a ClientHello without SNI.
-    default_sni: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for PublishedListenerPolicy {
@@ -429,21 +427,7 @@ impl PublishedListenerPolicy {
                 routes: Arc::new(RouteTable::default()),
             }),
             client_auth_reload_capable,
-            default_sni: None,
         }
-    }
-
-    /// 🏷️ Captures the listener's default without changing client authentication.
-    ///
-    /// Reloads that change this name require a restart, just as TCP does.
-    pub fn with_default_sni(mut self, name: Option<&str>) -> Self {
-        self.default_sni = name.filter(|name| !name.is_empty()).map(Arc::from);
-        self
-    }
-
-    /// 🏷️ Returns the certificate name to use only when the client omitted SNI.
-    pub(crate) fn default_sni(&self) -> Option<&str> {
-        self.default_sni.as_deref()
     }
 
     /// 🔁 Reports whether resumption was disabled when this TLS context began.

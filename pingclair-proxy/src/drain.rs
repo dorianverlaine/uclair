@@ -14,15 +14,8 @@
 //! waits in [`wait_idle`] until the count reaches zero or the grace period
 //! runs out, whichever comes first.
 //!
-//! 🔌 Then every connection still open has to be told it is over. A TCP
-//! connection needs nothing from us: the kernel closes it when the process
-//! exits, and the client sees the close at once. A QUIC connection lives only
-//! in this process's memory, so if the process simply exits, the client is
-//! never told and waits out its idle timeout with a request that will never
-//! finish — about seventy seconds in the 2026-09-25 soak (#211). [`stop`]
-//! therefore ends with [`close_connections`], and holds the exit until each
-//! connection holding an [`OpenConnection`] token has put its close on the
-//! wire.
+//! 🔌 TCP connections need nothing from us: the kernel closes them when the
+//! process exits, and the client sees the close at once.
 //!
 //! 🏎️ The count is one process-wide atomic, so every request pays two
 //! uncontended-in-the-common-case read-modify-write operations on a shared
@@ -35,14 +28,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
-
-/// ⏱️ How long the exit waits for open connections to send their close.
-///
-/// A close is one packet that each connection writes on its next turn, so
-/// this is normally over in milliseconds. The bound exists for a connection
-/// whose task never gets that turn: the exit must not hang on it, and every
-/// millisecond here is a millisecond a restart refuses connections.
-const CLOSE_BUDGET: Duration = Duration::from_millis(500);
 
 // MARK: - Counting and announcing
 
@@ -137,21 +122,14 @@ impl Latch {
     }
 }
 
-/// 🚰 Requests that have started and not yet finished, across both transports.
+/// 🚰 Requests that have started and not yet finished.
 static IN_FLIGHT: Gauge = Gauge::new();
-
-/// 🔌 Established QUIC connections that have not yet sent their close.
-static OPEN: Gauge = Gauge::new();
 
 /// 🛑 Set once, when the process has stopped accepting and begins to drain.
 ///
 /// Pingora tells its own listeners through its shutdown broadcast; this is the
-/// same news for the transports Pingora does not own, which today means the
-/// HTTP/3 server, so it can send `GOAWAY` on connections that stay open.
+/// same news for the transports Pingora does not own.
 static STOPPING: Latch = Latch::new();
-
-/// 🔌 Set once, when the drain is over and every connection must close now.
-static CLOSING: Latch = Latch::new();
 
 // MARK: - The stop, in order
 
@@ -160,22 +138,17 @@ static CLOSING: Latch = Latch::new();
 pub struct Stopped {
     /// 🔪 Requests still running when the grace period ran out.
     pub cut: usize,
-    /// 🔌 Connections that had not sent their close when the budget ran out.
-    pub unclosed: usize,
 }
 
-/// 🛑 Drains the process: announce, wait for requests, then close connections.
+/// 🛑 Drains the process: announce and wait for requests.
 ///
-/// The three steps are one function so that the shutdown path and the tests
-/// that pin its behavior cannot run them in different orders. It returns once
-/// the process may exit without leaving a client waiting on a silent
-/// connection, which takes at most `grace` plus [`CLOSE_BUDGET`].
+/// The steps are one function so that the shutdown path and the tests that pin
+/// its behavior cannot run them in different orders. It returns once the
+/// process may exit, which takes at most `grace`.
 pub async fn stop(grace: Duration) -> Stopped {
     begin_stopping();
     let cut = wait_idle(grace).await;
-    close_connections();
-    let unclosed = OPEN.wait_zero(CLOSE_BUDGET).await;
-    Stopped { cut, unclosed }
+    Stopped { cut }
 }
 
 /// 🛑 Announces that the process is draining. Idempotent.
@@ -191,25 +164,6 @@ pub fn is_stopping() -> bool {
 /// 🛑 Resolves once the process is draining; at once if it already is.
 pub async fn stopping() {
     STOPPING.wait().await;
-}
-
-/// 🔌 Tells every open connection to close now, finished or not. Idempotent.
-///
-/// Closing implies stopping, so this also announces the drain: a connection
-/// that is told to close must not first be waiting for a `GOAWAY` cue.
-pub(crate) fn close_connections() {
-    STOPPING.set();
-    CLOSING.set();
-}
-
-/// 🔌 Whether [`close_connections`] has run.
-pub(crate) fn is_closing() -> bool {
-    CLOSING.is_set()
-}
-
-/// 🔌 Resolves once connections must close; at once if they already must.
-pub(crate) async fn closing() {
-    CLOSING.wait().await;
 }
 
 // MARK: - Tokens
@@ -233,29 +187,6 @@ impl InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         IN_FLIGHT.leave();
-    }
-}
-
-/// 🔌 Proof that one connection still owes its client a close.
-///
-/// Held by a QUIC connection from its handshake until its close has left
-/// the process, which is the moment the exit stops waiting for it. Dropping
-/// covers every other ending too, so a connection the client closed first
-/// is never waited for.
-#[derive(Debug)]
-pub(crate) struct OpenConnection(());
-
-impl OpenConnection {
-    /// 🔌 Counts one connection as open.
-    pub(crate) fn enter() -> Self {
-        OPEN.enter();
-        Self(())
-    }
-}
-
-impl Drop for OpenConnection {
-    fn drop(&mut self) {
-        OPEN.leave();
     }
 }
 
@@ -299,13 +230,5 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the wait must end when the request does, not at its deadline"
         );
-
-        // 🔌 The close wait is the same gauge with its own count: an open
-        // connection holds it, and letting go ends the wait at once.
-        let connection = OpenConnection::enter();
-        let waiter = tokio::spawn(async { OPEN.wait_zero(Duration::from_secs(30)).await });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        drop(connection);
-        assert_eq!(waiter.await.unwrap(), 0);
     }
 }

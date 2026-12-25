@@ -22,19 +22,11 @@ pingora-load-balancing, pingora-limits, pingora-ketama, pingora-timeout)
   Licensed under the Apache License, Version 2.0.
   https://github.com/cloudflare/pingora
 
-Cloudflare quiche
-  Copyright Cloudflare, Inc.
-  Licensed under the BSD 2-Clause License.
-  https://github.com/cloudflare/quiche
-
 BoringSSL, via the `boring` and `boring-sys` crates
   Copyright Google Inc. and the OpenSSL project authors.
   BoringSSL is a fork of OpenSSL; portions fall under OpenSSL licensing, and
   files original to BoringSSL carry a Google copyright and an ISC license.
   See the LICENSE file shipped with `boring-sys` for the full terms.
   https://github.com/google/boringssl
-
-The HTTP/3 server in pingclair-proxy/src/quic.rs follows the structure of
-quiche's examples/http3-server.rs, adapted to a tokio event loop.
 
 A complete dependency inventory with resolved versions is in Cargo.lock.
