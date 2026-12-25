@@ -150,9 +150,18 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
 
     for section in sections {
         let base_name = section.name.clone().unwrap_or_else(|| "uhttpd".to_string());
-        if !section.lua_prefix.is_empty() {
-            anyhow::bail!(
-                "UCI section `{base_name}` sets `lua_prefix`, which is not supported in uclair"
+        for raw_lua in &section.lua_prefix {
+            let script_path = raw_lua
+                .split_once('=')
+                .map(|(_, path)| path.trim())
+                .unwrap_or("");
+            if !script_path.is_empty() && std::path::Path::new(script_path).exists() {
+                anyhow::bail!(
+                    "UCI section `{base_name}` sets `lua_prefix` `{raw_lua}`, which is not supported in uclair"
+                );
+            }
+            tracing::warn!(
+                "⚠️ Ignoring `lua_prefix` `{raw_lua}` in UCI section `{base_name}` (Lua is unsupported; script not present on disk)"
             );
         }
 
@@ -383,6 +392,15 @@ fn apply_uhttpd_field(
             section.max_connections = Some(value.parse::<u64>().map_err(|err| {
                 anyhow::anyhow!("UCI line {line_no}: invalid `max_connections` `{value}`: {err}")
             })?);
+        }
+        // Known OpenWrt 25.12 stock tuning knobs not yet separately tuned in hyper.
+        "network_timeout" | "http_keepalive" | "tcp_keepalive" => {
+            let _ = value.parse::<u64>().map_err(|err| {
+                anyhow::anyhow!("UCI line {line_no}: invalid `{key}` `{value}`: {err}")
+            })?;
+            tracing::debug!(
+                "ℹ️ Accepted OpenWrt option `{key}` = `{value}` (not separately tuned in uclair)"
+            );
         }
         other => {
             tracing::warn!("⚠️ Ignoring unknown uhttpd UCI option `{other}` (line {line_no})");
@@ -666,13 +684,39 @@ config uhttpd 'main'
     }
 
     #[test]
-    fn rejects_lua_prefix_and_invalid_ucode_prefix_and_bad_bool() {
+    fn rejects_existing_lua_prefix_and_ignores_missing_stock_lua_prefix() {
+        // Stock OpenWrt 25.12.1 ships an uncommented lua_prefix pointing at a
+        // nonexistent file after migrating LuCI to ucode.
+        let missing = compile_uhttpd_uci_full(
+            "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list lua_prefix '/cgi-bin/luci=/nonexistent/uhttpd.lua'\n",
+        );
+        assert!(missing.is_ok());
+
+        // When the Lua script actually exists on disk, fail closed.
+        let lua_path =
+            std::env::temp_dir().join(format!("uclair-lua-test-{}.lua", std::process::id()));
+        std::fs::write(&lua_path, "-- lua").unwrap();
+        let res = compile_uhttpd_uci_full(&format!(
+            "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list lua_prefix '/lua={}'\n",
+            lua_path.display()
+        ));
+        let _ = std::fs::remove_file(&lua_path);
+        assert!(res.is_err());
+
+        // Known stock timeout/keepalive options validate as integers.
         assert!(
             compile_uhttpd_uci_full(
-                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list lua_prefix '/lua=/a.lua'\n"
+                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  option network_timeout '30'\n  option http_keepalive '20'\n  option tcp_keepalive '1'\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            compile_uhttpd_uci_full(
+                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  option network_timeout 'bad'\n"
             )
             .is_err()
         );
+
         assert!(
             compile_uhttpd_uci_full(
                 "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list ucode_prefix 'missing-equals'\n"
