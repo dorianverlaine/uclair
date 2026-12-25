@@ -67,10 +67,6 @@ pub struct PingclairConfig {
     #[serde(default)]
     pub servers: Vec<ServerConfig>,
 
-    /// 🔌 TCP listeners are independent of HTTP servers and global options.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub layer4: Vec<super::Layer4Server>,
-
     /// Admin API configuration
     #[serde(default)]
     pub admin: Option<AdminConfig>,
@@ -87,16 +83,14 @@ pub struct PingclairConfig {
 impl PingclairConfig {
     /// 🚫 Whether anything would answer if this configuration were run.
     ///
-    /// An HTTP site, an L4 listener, and an enabled Admin API each count. A
-    /// document with none of the three is not a server configuration: it
-    /// starts, logs that it has nothing to do, and exits 0, which a supervisor
-    /// cannot distinguish from a successful stop or a deploy that found the
-    /// wrong file. Both `validate` and `run` therefore refuse it unless
-    /// [`GlobalConfig::allow_empty`] says the idle process is intentional.
+    /// An HTTP site and an enabled Admin API each count. A document with
+    /// neither is not a server configuration: it starts, logs that it has
+    /// nothing to do, and exits 0, which a supervisor cannot distinguish from a
+    /// successful stop or a deploy that found the wrong file. Both `validate`
+    /// and `run` therefore refuse it unless [`GlobalConfig::allow_empty`] says
+    /// the idle process is intentional.
     pub fn serves_anything(&self) -> bool {
-        !self.servers.is_empty()
-            || !self.layer4.is_empty()
-            || self.admin.as_ref().is_some_and(|admin| admin.enabled)
+        !self.servers.is_empty() || self.admin.as_ref().is_some_and(|admin| admin.enabled)
     }
 }
 
@@ -262,8 +256,8 @@ pub struct GlobalConfig {
 
     /// 🚫 Whether a configuration with nothing to serve is accepted on purpose.
     ///
-    /// A document with no HTTP site, no L4 listener, and no enabled Admin API
-    /// describes a process that would start, log a warning, and exit 0. A
+    /// A document with no HTTP site and no enabled Admin API describes a
+    /// process that would start, log a warning, and exit 0. A
     /// supervisor cannot tell that apart from a successful stop or a broken
     /// deploy, so it is refused by default. This toggle is the explicit escape
     /// hatch for a process that is genuinely meant to sit idle — for example a
@@ -2707,7 +2701,7 @@ pub struct ReverseProxyConfig {
     /// 🪪 Outbound HAProxy PROXY protocol header (`v1` or `v2`) written once
     /// per upstream TCP connection before TLS negotiation or HTTP bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_protocol: Option<super::layer4::ProxyProtocolVersion>,
+    pub proxy_protocol: Option<super::ProxyProtocolVersion>,
 
     /// 🧭 Response handlers evaluated against the upstream response before
     /// the client sees it; the first matching entry wins, matcherless

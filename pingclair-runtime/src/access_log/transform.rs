@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Dorian Verlaine
 
-//! 📝 Precompiled `format transform` encoder for HTTP and L4 access logs (#363).
+//! 📝 Precompiled `format transform` encoder for HTTP access logs (#363).
 //!
 //! Templates are parsed once into static [`TemplatePart`] tokens when the
 //! logger is constructed. Each emitted line walks those tokens directly with a
 //! pooled buffer, escaping control bytes and enforcing sensitive-header and
 //! query redaction.
 
-use super::{AccessEntry, AccessLogger, Millis, StreamEntry};
+use super::{AccessEntry, AccessLogger, Millis};
 use pingclair_core::config::{CompiledLogTemplate, LogTimeFormat, TemplateField, TemplatePart};
 use std::fmt::Write as _;
 
@@ -31,30 +31,6 @@ impl AccessLogger {
                         continue;
                     }
                     write_http_field(&mut out, entry, template, field);
-                }
-            }
-        }
-        out
-    }
-
-    /// 🔌 Writes one L4 stream record using a precompiled `transform` template.
-    pub(super) fn format_stream_transform(
-        &self,
-        entry: &StreamEntry<'_>,
-        template: &CompiledLogTemplate,
-    ) -> String {
-        let mut out = self.writer.take_buffer(256);
-        for part in template.parts() {
-            match part {
-                TemplatePart::Literal(text) => out.push_str(text),
-                TemplatePart::Field(field) => {
-                    if let Some(filter_key) = field.filter_key()
-                        && !self.included(filter_key)
-                    {
-                        out.push('-');
-                        continue;
-                    }
-                    write_stream_field(&mut out, entry, template, field);
                 }
             }
         }
@@ -161,79 +137,6 @@ fn write_http_field(
             Some((_, value)) => escape_transform_str(out, value),
             None => out.push('-'),
         },
-    }
-}
-
-fn write_stream_field(
-    out: &mut String,
-    entry: &StreamEntry<'_>,
-    template: &CompiledLogTemplate,
-    field: &TemplateField,
-) {
-    match field {
-        TemplateField::Ts => {
-            write_timestamp(
-                out,
-                entry.started_unix,
-                template.time_format(false),
-                template.time_local(),
-            );
-        }
-        TemplateField::TsCommonLog => {
-            write_timestamp(
-                out,
-                entry.started_unix,
-                template.time_format(true),
-                template.time_local(),
-            );
-        }
-        TemplateField::ClientIp => {
-            let _ = write!(out, "{}", entry.remote.ip().to_canonical());
-        }
-        TemplateField::RemotePort => {
-            let _ = write!(out, "{}", entry.remote.port());
-        }
-        TemplateField::Protocol => out.push_str("TCP"),
-        TemplateField::Host => escape_transform_str(out, entry.listener),
-        TemplateField::Status => {
-            let _ = write!(out, "{}", entry.status);
-        }
-        TemplateField::Bytes => {
-            let _ = write!(out, "{}", entry.bytes_sent);
-        }
-        TemplateField::BytesReceived => {
-            let _ = write!(out, "{}", entry.bytes_received);
-        }
-        TemplateField::DurationMs => {
-            let _ = write!(out, "{}", Millis(entry.session_time.as_secs_f64() * 1000.0));
-        }
-        TemplateField::DurationSecs => {
-            let _ = write!(out, "{:.3}", entry.session_time.as_secs_f64());
-        }
-        TemplateField::Route => match entry.route {
-            Some(route) => {
-                let _ = write!(out, "{}", route + 1);
-            }
-            None => out.push('-'),
-        },
-        TemplateField::Upstream => match entry.upstream {
-            Some(upstream) => {
-                let _ = write!(out, "{upstream}");
-            }
-            None => out.push('-'),
-        },
-        TemplateField::Error => escape_transform_str(out, entry.outcome),
-        TemplateField::RequestId
-        | TemplateField::Method
-        | TemplateField::Path
-        | TemplateField::TtfbMs
-        | TemplateField::UserAgent
-        | TemplateField::Referer
-        | TemplateField::TlsVersion
-        | TemplateField::TlsCipher
-        | TemplateField::RequestHeader(_)
-        | TemplateField::ResponseHeader(_)
-        | TemplateField::Extra(_) => out.push('-'),
     }
 }
 

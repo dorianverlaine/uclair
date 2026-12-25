@@ -1,8 +1,8 @@
 # 🧩 Words Pingclair adds where the Caddyfile has no built-in equivalent.
 #
 # 📌 Each extension lives where upstream places options of the same scope, and
-# adopts nginx terminology where nginx already defines the concept. Related
-# global extensions (`layer4` and `allow_empty`) are demonstrated separately.
+# adopts nginx terminology where nginx already defines the concept. The
+# global `allow_empty` extension is demonstrated separately.
 {
 	# 🚫 Peers refused at accept time before any TLS or HTTP bytes are read.
 	deny 192.0.2.0/24 203.0.113.7

@@ -237,9 +237,8 @@ const FEATURES: [&str; 3] = ["http/1.1", "http/2", "http/3"];
 
 /// 🔌 Native Pingclair capabilities outside `http.handlers.*` that correspond
 /// to third-party Caddy modules in the adapter's diagnostic table.
-const NATIVE_PLUGIN_CAPABILITIES: [&str; 5] = [
+const NATIVE_PLUGIN_CAPABILITIES: [&str; 4] = [
     "pingclair.geoip2",
-    "pingclair.layer4",
     "pingclair.ip_sources.cloudflare",
     "pingclair.logging.encoders.transform",
     "pingclair.matchers.maxmind_geolocation",
@@ -309,7 +308,7 @@ fn module_version() -> String {
 /// 📦 The origin package a module comes from, for `package_url` and `--packages`.
 ///
 /// Every module compiled into this binary belongs to `"pingclair"`. Native
-/// capabilities that answer a third-party Caddy module (`rate_limit`, `layer4`,
+/// capabilities that answer a third-party Caddy module (`rate_limit`
 /// and `dns <provider>` entries) read their
 /// corresponding Caddy package path from
 /// [`pingclair_config::caddyfile::native_module_package`] for the separate
@@ -324,7 +323,6 @@ fn caddy_module(id: &str) -> Option<&'static str> {
         "pingclair.handlers.rate_limit" => Some("rate_limit"),
         "pingclair.handlers.replace" => Some("replace"),
         "pingclair.handlers.trace" => Some("trace"),
-        "pingclair.layer4" => Some("layer4"),
         "pingclair.logging.encoders.transform" => Some("format transform"),
         "dns.providers.alidns" => Some("dns alidns"),
         "dns.providers.cloudflare" => Some("dns cloudflare"),
@@ -1548,10 +1546,6 @@ mod tests {
         assert_eq!(
             super::caddy_module("pingclair.handlers.rate_limit"),
             Some("github.com/mholt/caddy-ratelimit")
-        );
-        assert_eq!(
-            super::caddy_module("pingclair.layer4"),
-            Some("github.com/mholt/caddy-l4")
         );
         assert_eq!(
             super::caddy_module("dns.providers.alidns"),

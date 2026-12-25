@@ -29,31 +29,14 @@ kind of option, under nginx's name when nginx has the concept — `deny`,
 
 The latest stable release is `v0.2.5`, the newest patch on the 0.2 line. The
 [`v0.3.0-alpha.6` preview](https://github.com/dorianverlaine/pingclair/releases/tag/v0.3.0-alpha.6)
-ships the current 0.3 feature set, including Layer 4 TCP routing with outbound
-PROXY protocol `v1`/`v2`, in-process `jwt` authentication, the full DNS-01
-provider family, `format transform` and `trace`, outbound HTTP `proxy_protocol`,
-streaming `replace` and `replace_status`, Caddy's three-file public certificate
-layout, optional `cert_export_dir` PEM export, and custom ACME CAs. Review the
+ships the current 0.3 feature set, including in-process `jwt` authentication,
+the full DNS-01 provider family, `format transform` and `trace`, outbound HTTP
+`proxy_protocol`, streaming `replace` and `replace_status`, Caddy's three-file
+public certificate layout, optional `cert_export_dir` PEM export, and custom
+ACME CAs. Review the
 [project status](https://pingclair.com/project/status/) before choosing either
 channel for production. Pingclair is pre-1.0: a minor version is where breaking
 changes live, and a patch release promises nothing breaks.
-
-🔌 The [0.3 preview](https://pingclair.com/guides/layer4/) supports TCP forwarding with TLS
-ClientHello SNI/ALPN and source-IP routing, plus outbound HAProxy PROXY protocol
-`v1`/`v2` headers on `layer4` `proxy` routes. TLS passes through unchanged; it
-is not terminated.
-Opt-in connection access logs and `l4_*` metrics report traffic and session outcomes.
-L4 admission defaults to 1024 sessions per listener (`max_connections`) and
-a fixed process ceiling of 4096 sessions, including preread and upstream dialing.
-Static hostname pools rotate new connections across resolved addresses, with
-bounded fallback only before TCP establishment.
-Explicit dynamic A/AAAA sources refresh in the background and enforce TTL,
-stale deadlines and destination policy. DNS failure leaves unrelated local routes
-available, and established tunnels keep their connected streams.
-TCP routing is written in a `layer4` block among the global options
-([examples/layer4.pingclair](examples/layer4.pingclair)), with nginx's
-stream-module names for its timeouts and buffers.
-See the [L4 boundaries](docs/guardrails/layer4.md) for syntax and current limits.
 
 ## ✨ Highlights
 
@@ -71,10 +54,6 @@ See the [L4 boundaries](docs/guardrails/layer4.md) for syntax and current limits
   queues, outbound HAProxy `proxy_protocol` `v1`/`v2`, streaming `replace` and
   `replace_status`, and in-process `jwt` authentication.
   HTTP/3 cancellation releases upstream requests even while the origin is idle.
-- **Layer 4 TCP routing** — Forward raw TCP by TLS SNI, ALPN, or source address
-  with outbound `proxy_protocol` `v1`/`v2` headers, bounded admission, static or
-  dynamic DNS upstreams, session logs, and `l4_*` metrics. TLS remains end to
-  end.
 - **Static files and FastCGI** — Serve files with conditional and range
   requests, apply gzip or Zstandard compression, and run PHP through FastCGI.
   Canonical file and directory redirects preserve queries and stay on the same origin.
@@ -296,9 +275,8 @@ host.
 Unicode internationalized domain names (IDNs) and `*.` wildcards are normalized
 once at load and validation time into lowercase ASCII A-labels (`xn--...`)
 across site names, `@host` matchers, TLS certificates, `cors` and `admin`
-origins, `access_control` referer rules, upstreams, and Layer 4 (`tls sni`,
-static upstreams, `dynamic a`). Malformed IDNA labels fail validation rather
-than loading unnormalized:
+origins, `access_control` referer rules, and upstreams. Malformed IDNA labels
+fail validation rather than loading unnormalized:
 
 ```caddyfile
 例子.测试, *.例え.テスト {
@@ -312,7 +290,7 @@ than loading unnormalized:
 ```
 
 See [examples/idn.pingclair](examples/idn.pingclair) for a full example covering
-HTTP routing, `tls internal`, access control, and Layer 4 SNI matching.
+HTTP routing, `tls internal`, and access control.
 
 ### Command-line modes
 
@@ -383,10 +361,6 @@ Important boundaries include:
   instances do not share one distributed certificate store.
 - Pingclair is an HTTP server and reverse proxy. It does not provide generic
   `CONNECT` tunnels or advertise extended CONNECT support.
-- Layer 4 support is a bounded TCP subset supporting outbound `proxy_protocol`
-  `v1`/`v2` headers; UDP, TLS termination, inbound L4 PROXY protocol, wildcard
-  SNI matching, multiple upstreams, health checks, and weighted balancing are
-  outside this alpha.
 - HTTP/2 server push (`push`) is a deliberate non-goal: major browsers have
   removed support for it, so the directive is refused rather than accepted
   and ignored.
@@ -418,7 +392,7 @@ roughly 40 common third-party Caddy directives carry actionable diagnostics
 
 Legitimate extension shapes in Pingclair are:
 
-1. **A core directive** for behavior on the HTTP or Layer 4 request path, keeping
+1. **A core directive** for behavior on the HTTP request path, keeping
    one validated configuration surface and uniform HTTP/1.1, HTTP/2, and HTTP/3
    enforcement without a process boundary.
 2. **An external protocol boundary** (`forward_auth`, ACME DNS-01 providers, or

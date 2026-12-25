@@ -320,7 +320,6 @@ fn apply_global_dns_challenge(config: &mut PingclairConfig) {
 }
 
 fn compile_global(global: &GlobalBlock, config: &mut PingclairConfig) -> CompileResult<()> {
-    config.layer4.clone_from(&global.layer4);
     // Set debug mode
     if let Some(debug) = global.debug {
         config.debug = debug;
@@ -1604,8 +1603,8 @@ pub fn validate_config(config: &PingclairConfig) -> CompileResult<()> {
     // configuration file was the wrong one".
     if !config.serves_anything() && !config.global.allow_empty {
         return Err(CompileError::InvalidServer {
-            message: "configuration serves nothing: it has no HTTP site, no L4 listener, and \
-                      no enabled Admin API. A process started from it would exit without ever \
+            message: "configuration serves nothing: it has no HTTP site and no enabled Admin \
+                      API. A process started from it would exit without ever \
                       listening, which a supervisor cannot tell apart from a successful stop. \
                       Add a site or listener, enable the Admin API, or set `allow_empty` \
                       (global option `{ allow_empty }`) if an idle process is intentional."
@@ -1613,7 +1612,6 @@ pub fn validate_config(config: &PingclairConfig) -> CompileResult<()> {
         });
     }
     crate::domains::validate(config)?;
-    crate::layer4::validate(config)?;
     crate::underscore_headers::validate(config)?;
     validate_cert_export_dir(config)?;
     let global_geoip2_paths = if let Some(geoip2) = &config.global.geoip2 {
@@ -2968,7 +2966,7 @@ fn validate_inline_response_matcher(
     Ok(())
 }
 
-/// 📝 Validates every `format transform` template across channels, sites, and L4 listeners.
+/// 📝 Validates every `format transform` template across channels and sites.
 fn validate_log_formats(config: &PingclairConfig) -> CompileResult<()> {
     if let Some(default_log) = &config.logging.default
         && matches!(default_log.format, CoreLogFormat::Transform(_))
@@ -3006,17 +3004,6 @@ fn validate_log_formats(config: &PingclairConfig) -> CompileResult<()> {
                     }
                 })?;
             }
-        }
-    }
-    for (index, l4) in config.layer4.iter().enumerate() {
-        if let Some(log) = &l4.log
-            && let CoreLogFormat::Transform(cfg) = &log.format
-        {
-            pingclair_core::config::CompiledLogTemplate::compile(cfg).map_err(|message| {
-                CompileError::InvalidServer {
-                    message: format!("layer4 listener #{} log: {message}", index + 1),
-                }
-            })?;
         }
     }
     Ok(())

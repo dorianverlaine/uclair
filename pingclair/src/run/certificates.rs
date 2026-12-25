@@ -267,7 +267,7 @@ pub(super) fn prepare(
 
     // 🧯 No TLS listener means nothing will ever ask for a certificate: no
     // store to open, no ACME manager to build, no renewal daemon to start.
-    // Skipping all three is what makes a pure L4 relay work on a read-only
+    // Skipping all three is what makes a plaintext-only deployment work on a read-only
     // root filesystem without naming a store it never uses.
     if !terminates_tls(config) {
         tracing::info!(

@@ -42,8 +42,6 @@ pub struct Ast {
 /// Global configuration block
 #[derive(Debug, Clone, Default)]
 pub struct GlobalBlock {
-    /// 🔌 Global-block syntax becomes a separate top-level runtime application.
-    pub layer4: Vec<pingclair_core::config::Layer4Server>,
     pub protocols: Vec<Protocol>,
     pub debug: Option<bool>,
     pub logging: Option<LoggingConfig>,
@@ -76,8 +74,8 @@ pub struct GlobalBlock {
     /// 🚫 Whether an otherwise empty document is a deliberate choice rather
     /// than a configuration that failed to say what to serve.
     ///
-    /// A Pingclairfile with no site, no `layer4` listener, and no enabled
-    /// Admin API is refused by `validate` and `run`; this global flag is the
+    /// A Pingclairfile with no site and no enabled Admin API is refused by
+    /// `validate` and `run`; this global flag is the
     /// explicit opt-in for a process that is meant to sit idle.
     pub allow_empty: bool,
     pub admin: Option<AdminDirective>,

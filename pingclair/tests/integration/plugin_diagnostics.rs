@@ -43,10 +43,6 @@ fn cli_list_modules_packages_reads_registry_packages() {
         "expected rate_limit package_url and caddy_module in --packages output: {text}"
     );
     assert!(
-        text.contains("pingclair.layer4 pingclair caddy_module=github.com/mholt/caddy-l4"),
-        "expected layer4 package_url and caddy_module in --packages output: {text}"
-    );
-    assert!(
         text.contains("dns.providers.alidns pingclair caddy_module=github.com/caddy-dns/alidns"),
         "expected alidns DNS package_url and caddy_module in --packages output: {text}"
     );
@@ -165,7 +161,6 @@ fn cli_list_modules_packages_reads_registry_packages() {
             "pingclair.handlers.rate_limit",
             "github.com/mholt/caddy-ratelimit",
         ),
-        ("pingclair.layer4", "github.com/mholt/caddy-l4"),
         ("dns.providers.alidns", "github.com/caddy-dns/alidns"),
         (
             "dns.providers.cloudflare",
@@ -210,8 +205,7 @@ fn cli_adapt_report_diagnoses_all_module_directives_and_exits_by_readiness() {
     let mixed_path = dir.path().join("mixed.Caddyfile");
     std::fs::write(
         &mixed_path,
-        "{\n\tlayer4 {\n\t\t:9443 {\n\t\t\troute {\n\t\t\t\tproxy 127.0.0.1:5432\n\t\t\t}\n\t\t}\n\t}\n}\n\
-         :8080 {\n\trate_limit 10 1m\n\tsecurity {\n\t}\n\tcoraza_waf {\n\t}\n}\n",
+        ":8080 {\n\trate_limit 10 1m\n\tsecurity {\n\t}\n\tcoraza_waf {\n\t}\n}\n",
     )
     .expect("write mixed Caddyfile");
 
@@ -227,10 +221,9 @@ fn cli_adapt_report_diagnoses_all_module_directives_and_exits_by_readiness() {
     );
     let out = String::from_utf8_lossy(&mixed_report.stdout);
     assert!(
-        out.contains("4 third-party module directive(s) found (2 native, 0 tracked, 1 out-of-process, 1 refused)"),
+        out.contains("3 third-party module directive(s) found (1 native, 0 tracked, 1 out-of-process, 1 refused)"),
         "unexpected report header: {out}"
     );
-    assert!(out.contains("github.com/mholt/caddy-l4"), "{out}");
     assert!(out.contains("github.com/mholt/caddy-ratelimit"), "{out}");
     assert!(out.contains("github.com/greenpau/caddy-security"), "{out}");
     assert!(

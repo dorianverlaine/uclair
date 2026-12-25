@@ -3,16 +3,12 @@
 
 //! 🌍 Real-binary end-to-end coverage for Unicode (IDN) domains across
 //! Pingclairfile, JSON/Admin `/load`, `validate`, `tls internal`, `host`
-//! matchers, `default_sni`, H1/H2, and Layer 4 TLS SNI routing (#352).
+//! matchers, `default_sni`, and H1/H2 (#352).
 
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use boring::x509::X509;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use tokio::time::timeout;
 
 use super::{TestServer, free_port, no_proxy_client, presented_server_certificate};
 
@@ -420,94 +416,6 @@ async fn json_admin_load_and_cli_normalize_unicode_and_reject_invalid_idna() {
         .unwrap();
     assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
     assert!(bad_resp.text().await.unwrap().contains("例子..测试"));
-}
-
-fn tls_client_hello(sni: &str) -> Vec<u8> {
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(rustls::RootCertStore::empty())
-    .with_no_client_auth();
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    let mut client =
-        rustls::ClientConnection::new(Arc::new(config), sni.to_string().try_into().unwrap())
-            .unwrap();
-    let mut wire = Vec::new();
-    client.write_tls(&mut wire).unwrap();
-    wire
-}
-
-/// 🔌 Layer 4 routes Unicode `tls sni 例子.测试` when a client sends its punycode
-/// SNI `xn--fsqu00a.xn--0zwm56d` in the ClientHello.
-#[tokio::test]
-async fn layer4_routes_unicode_sni_matching_wire_punycode() {
-    timeout(Duration::from_secs(30), async {
-        let idn_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let fallback_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = format!(
-            r#"
-            {{
-                auto_https off
-                admin off
-                layer4 {{
-                    :__PINGCLAIR_TEST_HTTP_PORT__ {{
-                        proxy_half_close on
-                        @idn tls {{
-                            sni 例子.测试
-                        }}
-                        route @idn {{
-                            proxy {idn}
-                        }}
-                        route {{
-                            proxy {fallback}
-                        }}
-                    }}
-                }}
-            }}
-            http://__PINGCLAIR_TEST_LISTEN__ {{
-                @ready path __PINGCLAIR_TEST_READINESS_PATH__
-                respond @ready "__PINGCLAIR_TEST_READINESS_TOKEN__"
-            }}
-            "#,
-            idn = idn_origin.local_addr().unwrap(),
-            fallback = fallback_origin.local_addr().unwrap(),
-        );
-        let mut server = TestServer::new_pingclairfile(&config);
-        assert!(server.wait_until_ready().await);
-        let l4_addr = server.listener_address(0, 1);
-
-        let idn_task = tokio::spawn(async move {
-            let (mut stream, _) = idn_origin.accept().await.unwrap();
-            let mut buf = Vec::new();
-            stream.read_to_end(&mut buf).await.unwrap();
-            stream.write_all(b"from-idn-origin").await.unwrap();
-        });
-        let fallback_task = tokio::spawn(async move {
-            let (mut stream, _) = fallback_origin.accept().await.unwrap();
-            let mut buf = Vec::new();
-            stream.read_to_end(&mut buf).await.unwrap();
-            stream.write_all(b"from-fallback-origin").await.unwrap();
-        });
-
-        for (sni, expected) in [
-            ("xn--fsqu00a.xn--0zwm56d", &b"from-idn-origin"[..]),
-            ("other.example.test", &b"from-fallback-origin"[..]),
-        ] {
-            let mut stream = tokio::net::TcpStream::connect(l4_addr).await.unwrap();
-            stream.write_all(&tls_client_hello(sni)).await.unwrap();
-            stream.shutdown().await.unwrap();
-            let mut reply = Vec::new();
-            stream.read_to_end(&mut reply).await.unwrap();
-            assert_eq!(reply.as_slice(), expected, "SNI `{sni}` routed wrongly");
-        }
-
-        idn_task.await.unwrap();
-        fallback_task.await.unwrap();
-    })
-    .await
-    .unwrap();
 }
 
 /// 🔐 Real-binary end-to-end checks for:

@@ -6,7 +6,7 @@
 //! Browsers, TLS ClientHello SNI, HTTP `Host` headers, X.509 SANs, and ACME
 //! `Identifier::Dns` orders all carry ASCII A-labels (`xn--...`). Converting valid Unicode
 //! U-labels here once — at configuration load and validation time — keeps routing, certificate
-//! tables, client-auth policies, ACME/DNS-01, and L4 matchers aligned without adding IDNA
+//! tables, client-auth policies, and ACME/DNS-01 aligned without adding IDNA
 //! work to request or handshake hot paths.
 
 use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};

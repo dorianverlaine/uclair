@@ -169,7 +169,7 @@ Read this when you are about to "tidy up" something in the list above.
 ## 🧩 Applying this to a new transport
 
 The rules above were earned on a per-**request** path. A per-**connection**
-path — Layer 4 — changes which ones bite.
+path changes which ones bite.
 
 - 👍 **The rate differs, and that matters.** One record per connection is
   orders of magnitude cheaper than one per request for long-lived tunnels. The
@@ -179,8 +179,8 @@ path — Layer 4 — changes which ones bite.
   connection and the rate matches HTTP's, at which point the same residual
   penalty applies — from the same cause. Treat a per-connection record as a
   request-path record, not as a cold path.
-- 🚫 **Nothing on the pre-route path may format or allocate to decide.** For
-  Layer 4 that decision runs on **every unauthenticated connection**, which is
+- 🚫 **Nothing on the pre-route path may format or allocate to decide.** On a
+  per-connection path that decision runs on **every unauthenticated connection**, which is
   far more pressure than a handful of Pingora records a minute.
 - ⚠️ **Format at teardown, not at connection start.** A session can last hours;
   a format buffer taken when the connection is accepted and held until it ends
@@ -219,9 +219,8 @@ path — Layer 4 — changes which ones bite.
 
 ## 🧭 Where this is going
 
-The logging core is being extracted into `pingclair-runtime` (tracked on the
-Layer 4 issue) so the HTTP and Layer 4 transports can share it without either
-depending on the other. The extraction is a **pure move**: if a diff in that
+The logging core lives in `pingclair-runtime` so HTTP logging stays separate
+from the proxy implementation. The extraction was a **pure move**: if a diff in that
 work changes behaviour rather than relocating it, it is not reviewable as a
 move, and the table in "The invariants" is what such a diff would quietly
 break.

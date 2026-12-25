@@ -76,11 +76,7 @@ pub(crate) fn run_server_with_adapter(
     // Enhanced diagnostic logging
     tracing::info!("🚀 Starting Pingclair v{}", env!("PINGCLAIR_VERSION"));
     tracing::info!("📄 Loaded configuration from: {}", config_path);
-    tracing::info!(
-        "🔧 Configured {} HTTP site(s), {} L4 listener(s)",
-        config.servers.len(),
-        config.layer4.len()
-    );
+    tracing::info!("🔧 Configured {} HTTP site(s)", config.servers.len());
 
     // 📊 Collection is off unless the configuration says `metrics`, matching
     // Caddy. Deciding it here, once, is what lets request paths skip metric
@@ -155,19 +151,19 @@ pub(crate) fn run_server_with_adapter(
     }
 
     // 📡 An admin-only process must stay alive even without data-plane
-    // listeners. A configuration with no site, no L4 listener, and no Admin
-    // API has nothing to keep alive, so it is either an explicit choice
-    // (`allow_empty`) or a mistake the loader should already have caught.
+    // listeners. A configuration with no site and no Admin API has nothing to
+    // keep alive, so it is either an explicit choice (`allow_empty`) or a
+    // mistake the loader should already have caught.
     if !config.serves_anything() {
         if config.global.allow_empty {
             tracing::warn!(
-                "⚠️ No HTTP servers, L4 listeners, or admin API configured; `allow_empty` is \
+                "⚠️ No HTTP servers or admin API configured; `allow_empty` is \
                  set, so this process is deliberately idle and exits now"
             );
             return Ok(());
         }
         anyhow::bail!(
-            "🚫 No HTTP servers, L4 listeners, or admin API configured; refusing to start a \
+            "🚫 No HTTP servers or admin API configured; refusing to start a \
              process that would exit without serving. Add a site or listener, enable the Admin \
              API, or set `allow_empty` if an idle process is intentional."
         );
@@ -221,11 +217,6 @@ pub(crate) fn run_server_with_adapter(
         .into_owned();
     let prepared_listener_policies = prepare_listener_policies(&config, automatic_http_available)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let layer4 = Arc::new(crate::layer4::Runtime::default());
-    layer4.publish(
-        crate::layer4::prepare(&config, &layer4, prepared_listener_policies.keys().cloned())
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?,
-    );
     let listener_security_by_address: HashMap<String, Arc<PublishedListenerPolicy>> =
         prepared_listener_policies
             .iter()
@@ -353,14 +344,12 @@ pub(crate) fn run_server_with_adapter(
         },
     )?;
 
-    crate::layer4::register(&mut server, &layer4)?;
-
     // ⚠️ Every listener is known now, so this is the first point where the
     // descriptors the keepalive pools may hold can be compared with the limit.
     crate::fd_budget::warn_if_over_limit(crate::fd_budget::DescriptorReservation {
         pool_size: server.configuration.upstream_keepalive_pool_size,
         worker_threads: server.configuration.threads,
-        tcp_listeners: port_proxies.read().len() + config.layer4.len(),
+        tcp_listeners: port_proxies.read().len(),
         h3_ports: https_ports.len(),
         admin_listener: config.admin.as_ref().is_some_and(|admin| admin.enabled),
     });
@@ -405,12 +394,9 @@ pub(crate) fn run_server_with_adapter(
         admin_listener_available,
         active_document,
     ));
-    let dns_runtime = layer4.clone();
-    let l4_dns = bg_handle.spawn(async move { dns_runtime.run_dns().await });
     let config_publisher: Arc<dyn pingclair_proxy::server::ConfigPublisher> =
         Arc::new(RuntimeListeners::new(
             RuntimePublisherInputs {
-                layer4,
                 #[cfg(unix)]
                 bootstrap: crate::runtime_listeners::BootstrapRuntime {
                     handle: bg_handle.clone(),
@@ -522,7 +508,6 @@ pub(crate) fn run_server_with_adapter(
     bg_handle.spawn(crate::shutdown::drain_then_exit(
         server.watch_execution_phase(),
         Duration::from_secs(grace_period_secs),
-        l4_dns,
     ));
 
     println!("🚀 Pingclair running...");

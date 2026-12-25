@@ -45,7 +45,6 @@ mod error_routes;
 mod handle_groups;
 mod imports;
 mod jwt;
-mod layer4;
 mod listen_directive;
 mod logs;
 mod matchers;
@@ -195,7 +194,7 @@ fn plugin_error_for_spec(name: &str, spec: &registry::Spec) -> Option<AdapterErr
 }
 
 /// 🧩 Returns a third-party module diagnostic for a plugin name in any table,
-/// or for a native global-block module (such as `layer4`) misplaced in a site.
+/// or for a native global-block module misplaced in a site.
 fn plugin_or_misplaced_native_error(name: &str) -> Option<AdapterError> {
     if let Some(spec) = registry::plugin_anywhere(name) {
         return plugin_error_for_spec(name, spec);
