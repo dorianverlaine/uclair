@@ -5,10 +5,11 @@
 //! file request dispatcher.
 
 use crate::certs::{DynamicCertResolver, site_names, validate_tls_certificate_sources};
+use crate::cgi::{self, CgiConfig, CgiRequestMeta};
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, StreamBody};
+use http_body_util::{BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -64,14 +65,23 @@ impl futures_core::Stream for StreamingFileBody {
     }
 }
 
-/// 🧱 One bound listener serving static files (and future CGI/ucode/ubus hooks).
+/// 📏 Ceiling on buffered CGI request bodies (16 MiB, covering LuCI firmware/backup uploads).
+const MAX_CGI_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// 🧱 One bound listener serving CGI/ucode and static files.
 struct ListenerState {
     file_server: Arc<FileServer>,
+    cgi: Option<CgiConfig>,
+    local_addr: SocketAddr,
+    is_tls: bool,
 }
 
 /// 🚀 Runs the server on a `current_thread` runtime when `worker_threads <= 1`
 /// (ideal for OpenWrt routers) or a bounded multi-thread runtime otherwise.
-pub(crate) fn run_server(config: UclairConfig) -> anyhow::Result<()> {
+pub(crate) fn run_server(
+    config: UclairConfig,
+    cgi_configs: Vec<Option<CgiConfig>>,
+) -> anyhow::Result<()> {
     validate_tls_certificate_sources(&config)?;
 
     let workers = config.global.worker_threads.unwrap_or(1);
@@ -86,10 +96,13 @@ pub(crate) fn run_server(config: UclairConfig) -> anyhow::Result<()> {
             .build()?
     };
 
-    runtime.block_on(run_async(config))
+    runtime.block_on(run_async(config, cgi_configs))
 }
 
-async fn run_async(config: UclairConfig) -> anyhow::Result<()> {
+async fn run_async(
+    config: UclairConfig,
+    cgi_configs: Vec<Option<CgiConfig>>,
+) -> anyhow::Result<()> {
     if config.servers.is_empty() {
         anyhow::bail!("🚫 No servers configured");
     }
@@ -122,9 +135,9 @@ async fn run_async(config: UclairConfig) -> anyhow::Result<()> {
     }
 
     let mut handles = Vec::new();
-    for server in &config.servers {
+    for (idx, server) in config.servers.iter().enumerate() {
         let file_server = Arc::new(build_file_server(server));
-        let state = Arc::new(ListenerState { file_server });
+        let cgi = cgi_configs.get(idx).cloned().flatten();
 
         let tls_acceptor = if let Some(tls) = &server.tls {
             let resolver = Arc::new(
@@ -148,14 +161,16 @@ async fn run_async(config: UclairConfig) -> anyhow::Result<()> {
             let listener = TcpListener::bind(addr)
                 .await
                 .map_err(|err| anyhow::anyhow!("🚫 Failed to bind `{addr}`: {err}"))?;
-            let scheme = if tls_acceptor.is_some() {
-                "https"
-            } else {
-                "http"
-            };
+            let is_tls = tls_acceptor.is_some();
+            let scheme = if is_tls { "https" } else { "http" };
             tracing::info!("🚀 Listening on {scheme}://{addr}");
 
-            let state = Arc::clone(&state);
+            let state = Arc::new(ListenerState {
+                file_server: Arc::clone(&file_server),
+                cgi: cgi.clone(),
+                local_addr: addr,
+                is_tls,
+            });
             let tls_acceptor = tls_acceptor.clone();
             handles.push(tokio::spawn(async move {
                 accept_loop(listener, state, tls_acceptor).await;
@@ -177,7 +192,7 @@ async fn accept_loop(
     tls_acceptor: Option<TlsAcceptor>,
 ) {
     loop {
-        let (stream, _peer) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(conn) => conn,
             Err(err) => {
                 tracing::debug!("accept error: {err}");
@@ -191,7 +206,7 @@ async fn accept_loop(
         tokio::spawn(async move {
             let service = service_fn(move |req: Request<Incoming>| {
                 let state = Arc::clone(&state);
-                async move { Ok::<_, std::convert::Infallible>(handle_request(req, &state).await) }
+                async move { Ok::<_, std::convert::Infallible>(handle_request(req, &state, peer).await) }
             });
             let builder = AutoBuilder::new(TokioExecutor::new());
             if let Some(acceptor) = tls_acceptor {
@@ -214,9 +229,63 @@ async fn accept_loop(
     }
 }
 
-async fn handle_request(req: Request<Incoming>, state: &ListenerState) -> Response<RespBody> {
+async fn handle_request(
+    req: Request<Incoming>,
+    state: &ListenerState,
+    peer: SocketAddr,
+) -> Response<RespBody> {
     let method = req.method().clone();
+    let version = req.version();
     let is_head = method == Method::HEAD;
+
+    // 🐚 Dispatch CGI / ucode requests when the path matches `cgi_prefix` or `ucode_prefix`.
+    if let Some(cgi_cfg) = &state.cgi
+        && let Some(resolved) = cgi_cfg.resolve(req.uri().path())
+    {
+        let query = req.uri().query().unwrap_or("").to_string();
+        let headers = req.headers().clone();
+        let collected = match Limited::new(req.into_body(), MAX_CGI_REQUEST_BODY_BYTES)
+            .collect()
+            .await
+        {
+            Ok(c) => c.to_bytes(),
+            Err(_) => {
+                return text_response(StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n");
+            }
+        };
+
+        let meta = CgiRequestMeta {
+            method: &method,
+            version,
+            query: &query,
+            headers: &headers,
+            peer,
+            local: state.local_addr,
+            is_tls: state.is_tls,
+            body: collected,
+        };
+        return match cgi::execute(&resolved, meta, cgi_cfg.script_timeout).await {
+            Ok(resp) => {
+                let mut builder = Response::builder().status(resp.status);
+                for (name, val) in &resp.headers {
+                    builder = builder.header(name, val);
+                }
+                if !resp.headers.contains_key(header::CONTENT_LENGTH) {
+                    builder = builder.header(header::CONTENT_LENGTH, resp.body.len());
+                }
+                let body = if is_head {
+                    empty_body()
+                } else {
+                    full_body(resp.body)
+                };
+                builder
+                    .body(body)
+                    .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "502 Bad Gateway\n"))
+            }
+            Err((status, msg)) => text_response(status, msg),
+        };
+    }
+
     let uri = req.uri();
     let path = uri.path();
     let original_uri = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or(path);

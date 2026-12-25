@@ -22,7 +22,7 @@ unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.dependencies]
 # Async runtime (narrowed for OpenWrt binary size)
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "fs", "sync", "time", "signal", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "fs", "sync", "time", "signal", "macros", "process"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

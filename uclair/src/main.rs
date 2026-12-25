@@ -5,6 +5,7 @@
 //! and `uclair-static`.
 
 mod certs;
+mod cgi;
 mod cli;
 mod server;
 mod uci;

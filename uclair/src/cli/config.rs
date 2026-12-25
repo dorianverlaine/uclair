@@ -3,6 +3,7 @@
 
 //! 🧾 Configuration loading for UCI (`/etc/config/uhttpd`) and JSON.
 
+use crate::uci::CompiledUci;
 use uclair_core::config::UclairConfig;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -12,7 +13,7 @@ pub(crate) enum ConfigAdapter {
 }
 
 /// 🧾 Loads an OpenWrt UCI file (default) or JSON configuration.
-pub(crate) fn load(path: &str, adapter: Option<ConfigAdapter>) -> anyhow::Result<UclairConfig> {
+pub(crate) fn load(path: &str, adapter: Option<ConfigAdapter>) -> anyhow::Result<CompiledUci> {
     let source = if path == "-" {
         use std::io::Read;
         let mut source = String::new();
@@ -31,7 +32,11 @@ pub(crate) fn load(path: &str, adapter: Option<ConfigAdapter>) -> anyhow::Result
     });
 
     match format {
-        ConfigAdapter::Uci => crate::uci::compile_uhttpd_uci(&source),
-        ConfigAdapter::Json => Ok(serde_json::from_str(&source)?),
+        ConfigAdapter::Uci => crate::uci::compile_uhttpd_uci_full(&source),
+        ConfigAdapter::Json => {
+            let config: UclairConfig = serde_json::from_str(&source)?;
+            let cgi = vec![None; config.servers.len()];
+            Ok(CompiledUci { config, cgi })
+        }
     }
 }

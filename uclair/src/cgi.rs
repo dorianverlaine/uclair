@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Dorian Verlaine
+
+//! 🐚 RFC 3875 CGI/1.1 and OpenWrt `ucode_prefix` request executor.
+//!
+//! Handles `/cgi-bin/*` (such as LuCI's `cgi-backup`, `cgi-download`,
+//! `cgi-upload`, `cgi-exec`, and `/cgi-bin/luci`) with:
+//! - lexical + canonical docroot confinement (refusing `..` and symlink escapes);
+//! - clean scrubbed child environment (`env_clear()` + RFC 3875 allowlist);
+//! - streaming request body to child `stdin`;
+//! - bounded CGI header parsing (`Status:`, implicit `302` on `Location:`,
+//!   preserved multi-value `Set-Cookie:`);
+//! - enforced `script_timeout` with `kill_on_drop(true)` to prevent zombie/hung scripts.
+
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header};
+use std::net::SocketAddr;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
+/// 📏 Hard ceiling on CGI response header block size (64 KiB).
+const MAX_CGI_HEADER_BYTES: usize = 64 * 1024;
+/// 📏 Default script execution timeout matching OpenWrt `uhttpd` (60s).
+pub(crate) const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 🧭 Parsed `ucode_prefix` mapping (`<url_prefix>=<script_path>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UcodePrefix {
+    pub(crate) prefix: String,
+    pub(crate) script: PathBuf,
+}
+
+impl UcodePrefix {
+    /// Parses OpenWrt's `list ucode_prefix '/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'`.
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let (prefix, script) = raw.split_once('=')?;
+        let prefix = prefix.trim().trim_end_matches('/');
+        let script = script.trim();
+        if prefix.is_empty() || !prefix.starts_with('/') || script.is_empty() {
+            return None;
+        }
+        Some(Self {
+            prefix: prefix.to_string(),
+            script: PathBuf::from(script),
+        })
+    }
+}
+
+/// ⚙️ Per-listener CGI / ucode configuration derived from `/etc/config/uhttpd`.
+#[derive(Debug, Clone)]
+pub(crate) struct CgiConfig {
+    pub(crate) docroot: PathBuf,
+    pub(crate) cgi_prefix: Option<String>,
+    pub(crate) ucode_prefixes: Vec<UcodePrefix>,
+    pub(crate) script_timeout: Duration,
+}
+
+impl CgiConfig {
+    /// 🔎 Checks whether `req_path` matches a configured `ucode_prefix` or `cgi_prefix`.
+    pub(crate) fn resolve(&self, req_path: &str) -> Option<ResolvedCgi> {
+        // 1. Check explicit `ucode_prefix` entries first (longest prefix wins).
+        let mut best_ucode: Option<(&UcodePrefix, &str)> = None;
+        for entry in &self.ucode_prefixes {
+            if let Some(rest) = match_url_prefix(req_path, &entry.prefix)
+                && best_ucode.is_none_or(|(prev, _)| entry.prefix.len() > prev.prefix.len())
+            {
+                best_ucode = Some((entry, rest));
+            }
+        }
+        if let Some((entry, path_info)) = best_ucode {
+            // If `<docroot><prefix>` is an executable CGI script (OpenWrt ships
+            // `/www/cgi-bin/luci` as an executable ucode script), prefer running
+            // it directly as standard CGI; otherwise invoke `/usr/bin/ucode`
+            // with our embedded `uhttpd.recv`/`uhttpd.send` bridge on `entry.script`.
+            let cgi_fallback = self.docroot.join(entry.prefix.trim_start_matches('/'));
+            if is_executable_regular_file(&cgi_fallback) {
+                return Some(ResolvedCgi {
+                    kind: CgiKind::Executable(cgi_fallback),
+                    script_name: entry.prefix.clone(),
+                    path_info: path_info.to_string(),
+                });
+            }
+            return Some(ResolvedCgi {
+                kind: CgiKind::UcodeBridge(entry.script.clone()),
+                script_name: entry.prefix.clone(),
+                path_info: path_info.to_string(),
+            });
+        }
+
+        // 2. Check `cgi_prefix` (e.g. `/cgi-bin`).
+        let prefix = self.cgi_prefix.as_deref()?.trim_end_matches('/');
+        let rest = match_url_prefix(req_path, prefix)?;
+        let rest_trimmed = rest.strip_prefix('/')?;
+        if rest_trimmed.is_empty() {
+            return None;
+        }
+
+        // Split `<script_segment>[/<path_info>]` and reject traversal segments.
+        let (script_rel, path_info) = match rest_trimmed.find('/') {
+            Some(idx) => (&rest_trimmed[..idx], &rest_trimmed[idx..]),
+            None => (rest_trimmed, ""),
+        };
+        if !is_safe_single_segment(script_rel) {
+            return None;
+        }
+
+        let cgi_dir = self.docroot.join(prefix.trim_start_matches('/'));
+        let candidate = cgi_dir.join(script_rel);
+        let canonical_dir = std::fs::canonicalize(&cgi_dir).ok()?;
+        let canonical_file = std::fs::canonicalize(&candidate).ok()?;
+        if !canonical_file.starts_with(&canonical_dir) {
+            return None;
+        }
+        if !is_executable_regular_file(&canonical_file) {
+            return None;
+        }
+
+        Some(ResolvedCgi {
+            kind: CgiKind::Executable(canonical_file),
+            script_name: format!("{prefix}/{script_rel}"),
+            path_info: path_info.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CgiKind {
+    Executable(PathBuf),
+    UcodeBridge(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedCgi {
+    pub(crate) kind: CgiKind,
+    pub(crate) script_name: String,
+    pub(crate) path_info: String,
+}
+
+/// 📬 Parsed CGI response ready to hand back to `hyper`.
+pub(crate) struct CgiResponse {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
+}
+
+/// 🧾 Request metadata passed into CGI execution.
+pub(crate) struct CgiRequestMeta<'a> {
+    pub(crate) method: &'a Method,
+    pub(crate) version: Version,
+    pub(crate) query: &'a str,
+    pub(crate) headers: &'a HeaderMap,
+    pub(crate) peer: SocketAddr,
+    pub(crate) local: SocketAddr,
+    pub(crate) is_tls: bool,
+    pub(crate) body: Bytes,
+}
+
+/// 🌉 Minimal `ucode` shim supplying `uhttpd.recv` / `uhttpd.send` globals on
+/// top of stdin/stdout for `/usr/share/ucode/luci/uhttpd.uc`.
+const UCODE_UHTTPD_SHIM: &str = r#"
+import { stdin, stdout } from 'fs';
+global.uhttpd = {
+    recv: function(len) { return stdin.read(len || 4096); },
+    send: function(data) { return stdout.write(data); },
+};
+let script = ARGV[0];
+include(script);
+if (type(global.handle_request) == 'function') {
+    global.handle_request(getenv());
+}
+"#;
+
+/// 🐚 Executes a resolved CGI script or `ucode` bridge and returns the parsed HTTP response.
+pub(crate) async fn execute(
+    resolved: &ResolvedCgi,
+    req: CgiRequestMeta<'_>,
+    timeout: Duration,
+) -> Result<CgiResponse, (StatusCode, &'static str)> {
+    let mut cmd = match &resolved.kind {
+        CgiKind::Executable(path) => {
+            let mut c = Command::new(path);
+            if let Some(parent) = path.parent() {
+                c.current_dir(parent);
+            }
+            c
+        }
+        CgiKind::UcodeBridge(script) => {
+            let mut c = Command::new("/usr/bin/ucode");
+            c.arg("-e").arg(UCODE_UHTTPD_SHIM).arg(script);
+            c
+        }
+    };
+
+    // 🛡️ Scrub inherited environment and inject only RFC 3875 variables.
+    cmd.env_clear();
+    cmd.env("GATEWAY_INTERFACE", "CGI/1.1");
+    cmd.env(
+        "SERVER_SOFTWARE",
+        concat!("uclair/", env!("UCLAIR_VERSION")),
+    );
+    cmd.env("SERVER_PROTOCOL", format_http_version(req.version));
+    cmd.env("REQUEST_METHOD", req.method.as_str());
+    cmd.env("SCRIPT_NAME", &resolved.script_name);
+    let (CgiKind::Executable(path) | CgiKind::UcodeBridge(path)) = &resolved.kind;
+    cmd.env("SCRIPT_FILENAME", path);
+    if !resolved.path_info.is_empty() {
+        cmd.env("PATH_INFO", &resolved.path_info);
+    }
+    cmd.env("QUERY_STRING", req.query);
+    cmd.env("REMOTE_ADDR", req.peer.ip().to_string());
+    cmd.env("REMOTE_PORT", req.peer.port().to_string());
+    cmd.env("SERVER_PORT", req.local.port().to_string());
+    cmd.env(
+        "SERVER_NAME",
+        req.headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|h| h.split(':').next())
+            .unwrap_or("localhost"),
+    );
+    cmd.env("REDIRECT_STATUS", "200");
+    cmd.env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    if req.is_tls {
+        cmd.env("HTTPS", "on");
+    }
+    if let Some(ct) = req
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        cmd.env("CONTENT_TYPE", ct);
+    }
+    if !req.body.is_empty() {
+        cmd.env("CONTENT_LENGTH", req.body.len().to_string());
+    } else if let Some(cl) = req
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+    {
+        cmd.env("CONTENT_LENGTH", cl);
+    }
+
+    // 🧾 Forward request headers as `HTTP_<UPPER_SNAKE>` (RFC 3875 §4.1.18).
+    let mut http_env: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (name, value) in req.headers {
+        if *name == header::CONTENT_TYPE || *name == header::CONTENT_LENGTH {
+            continue;
+        }
+        let Ok(val_str) = value.to_str() else {
+            continue;
+        };
+        let env_key = format!(
+            "HTTP_{}",
+            name.as_str()
+                .bytes()
+                .map(|b| if b == b'-' {
+                    '_'
+                } else {
+                    (b as char).to_ascii_uppercase()
+                })
+                .collect::<String>()
+        );
+        // Cookie headers join with `; `, other repeated headers with `, `.
+        let sep = if *name == header::COOKIE { "; " } else { ", " };
+        http_env
+            .entry(env_key)
+            .and_modify(|existing| {
+                existing.push_str(sep);
+                existing.push_str(val_str);
+            })
+            .or_insert_with(|| val_str.to_string());
+    }
+    for (k, v) in http_env {
+        cmd.env(k, v);
+    }
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            "502 Bad Gateway (CGI spawn failed)\n",
+        )
+    })?;
+
+    let mut child_stdin = child.stdin.take();
+    let mut child_stdout = child
+        .stdout
+        .take()
+        .ok_or((StatusCode::BAD_GATEWAY, "502 Bad Gateway\n"))?;
+
+    let body = req.body;
+    let io_future = async move {
+        let write_task = async move {
+            if let Some(mut stdin) = child_stdin.take() {
+                if !body.is_empty() {
+                    let _ = stdin.write_all(&body).await;
+                }
+                let _ = stdin.shutdown().await;
+            }
+        };
+        let read_task = async move {
+            let mut raw = Vec::new();
+            let _ = child_stdout.read_to_end(&mut raw).await;
+            raw
+        };
+        let (_, output) = tokio::join!(write_task, read_task);
+        let _ = child.wait().await;
+        output
+    };
+
+    let raw_output = tokio::time::timeout(timeout, io_future)
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "504 Gateway Timeout (CGI)\n"))?;
+
+    parse_cgi_output(&raw_output).ok_or((
+        StatusCode::BAD_GATEWAY,
+        "502 Bad Gateway (malformed CGI headers)\n",
+    ))
+}
+
+/// 🧾 Parses RFC 3875 CGI `stdout` (`Header: value\r\n\r\n<body>`).
+pub(crate) fn parse_cgi_output(raw: &[u8]) -> Option<CgiResponse> {
+    let (header_end, body_start) = find_header_delimiter(raw)?;
+    if header_end > MAX_CGI_HEADER_BYTES {
+        return None;
+    }
+
+    let header_text = std::str::from_utf8(&raw[..header_end]).ok()?;
+    let mut status: Option<StatusCode> = None;
+    let mut headers = HeaderMap::new();
+    let mut has_location = false;
+
+    for line in header_text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let (raw_name, raw_val) = line.split_once(':')?;
+        let name_trimmed = raw_name.trim();
+        let val_trimmed = raw_val.trim();
+
+        if name_trimmed.eq_ignore_ascii_case("status") {
+            let code_str = val_trimmed.split_whitespace().next()?;
+            let code = code_str.parse::<u16>().ok()?;
+            status = Some(StatusCode::from_u16(code).ok()?);
+            continue;
+        }
+
+        let header_name = HeaderName::from_bytes(name_trimmed.as_bytes()).ok()?;
+        let header_val = HeaderValue::from_str(val_trimmed).ok()?;
+        if header_name == header::LOCATION {
+            has_location = true;
+        }
+        headers.append(header_name, header_val);
+    }
+
+    let final_status = status.unwrap_or(if has_location {
+        StatusCode::FOUND
+    } else {
+        StatusCode::OK
+    });
+
+    Some(CgiResponse {
+        status: final_status,
+        headers,
+        body: Bytes::copy_from_slice(&raw[body_start..]),
+    })
+}
+
+fn find_header_delimiter(raw: &[u8]) -> Option<(usize, usize)> {
+    let limit = raw.len().min(MAX_CGI_HEADER_BYTES + 4);
+    let slice = &raw[..limit];
+    for i in 0..slice.len() {
+        if i + 4 <= slice.len() && &slice[i..i + 4] == b"\r\n\r\n" {
+            return Some((i, i + 4));
+        }
+        if i + 2 <= slice.len() && &slice[i..i + 2] == b"\n\n" {
+            return Some((i, i + 2));
+        }
+    }
+    None
+}
+
+fn match_url_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(prefix)?;
+    if rest.is_empty() || rest.starts_with('/') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn is_safe_single_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(seg).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn is_executable_regular_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn format_http_version(version: Version) -> &'static str {
+    match version {
+        Version::HTTP_10 => "HTTP/1.0",
+        Version::HTTP_11 => "HTTP/1.1",
+        Version::HTTP_2 => "HTTP/2.0",
+        _ => "HTTP/1.1",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ucode_prefix_mapping() {
+        let parsed = UcodePrefix::parse("/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc").unwrap();
+        assert_eq!(parsed.prefix, "/cgi-bin/luci");
+        assert_eq!(
+            parsed.script,
+            PathBuf::from("/usr/share/ucode/luci/uhttpd.uc")
+        );
+        assert!(UcodePrefix::parse("relative=/foo").is_none());
+        assert!(UcodePrefix::parse("/cgi-bin/luci").is_none());
+    }
+
+    #[test]
+    fn parses_cgi_headers_status_location_and_multi_cookies() {
+        let raw = b"Status: 201 Created\r\nContent-Type: text/plain\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\nhello";
+        let resp = parse_cgi_output(raw).unwrap();
+        assert_eq!(resp.status, StatusCode::CREATED);
+        assert_eq!(
+            resp.headers.get(header::CONTENT_TYPE).unwrap(),
+            "text/plain"
+        );
+        let cookies: Vec<&str> = resp
+            .headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(cookies, vec!["a=1", "b=2"]);
+        assert_eq!(&resp.body[..], b"hello");
+
+        let redirect = parse_cgi_output(b"Location: /cgi-bin/luci\n\n").unwrap();
+        assert_eq!(redirect.status, StatusCode::FOUND);
+        assert_eq!(
+            redirect.headers.get(header::LOCATION).unwrap(),
+            "/cgi-bin/luci"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn executes_cgi_script_with_env_body_and_path_info() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("uclair-cgi-test-{}", std::process::id()));
+        let cgi_dir = dir.join("cgi-bin");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cgi_dir).unwrap();
+
+        let script = cgi_dir.join("echo.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'Content-Type: text/plain\\r\\n\\r\\n'\nprintf 'M=%s Q=%s P=%s H=%s B=' \"$REQUEST_METHOD\" \"$QUERY_STRING\" \"$PATH_INFO\" \"$HTTP_X_CUSTOM\"\ncat\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let cfg = CgiConfig {
+            docroot: dir.clone(),
+            cgi_prefix: Some("/cgi-bin".to_string()),
+            ucode_prefixes: Vec::new(),
+            script_timeout: Duration::from_secs(5),
+        };
+
+        // Path traversal must be rejected.
+        assert!(cfg.resolve("/cgi-bin/../etc/passwd").is_none());
+
+        let resolved = cfg.resolve("/cgi-bin/echo.sh/extra/path").unwrap();
+        assert_eq!(resolved.script_name, "/cgi-bin/echo.sh");
+        assert_eq!(resolved.path_info, "/extra/path");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-custom"),
+            HeaderValue::from_static("ok"),
+        );
+        headers.insert(header::HOST, HeaderValue::from_static("router.lan:80"));
+
+        let resp = execute(
+            &resolved,
+            CgiRequestMeta {
+                method: &Method::POST,
+                version: Version::HTTP_11,
+                query: "a=1&b=2",
+                headers: &headers,
+                peer: "192.168.1.50:54321".parse().unwrap(),
+                local: "192.168.1.1:80".parse().unwrap(),
+                is_tls: false,
+                body: Bytes::from_static(b"payload-123"),
+            },
+            cfg.script_timeout,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.status, StatusCode::OK);
+        assert_eq!(
+            std::str::from_utf8(&resp.body).unwrap(),
+            "M=POST Q=a=1&b=2 P=/extra/path H=ok B=payload-123"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enforces_script_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("uclair-cgi-timeout-{}", std::process::id()));
+        let cgi_dir = dir.join("cgi-bin");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cgi_dir).unwrap();
+
+        let script = cgi_dir.join("slow.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 5\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let cfg = CgiConfig {
+            docroot: dir.clone(),
+            cgi_prefix: Some("/cgi-bin".to_string()),
+            ucode_prefixes: Vec::new(),
+            script_timeout: Duration::from_millis(100),
+        };
+        let resolved = cfg.resolve("/cgi-bin/slow.sh").unwrap();
+        let err = execute(
+            &resolved,
+            CgiRequestMeta {
+                method: &Method::GET,
+                version: Version::HTTP_11,
+                query: "",
+                headers: &HeaderMap::new(),
+                peer: "127.0.0.1:12345".parse().unwrap(),
+                local: "127.0.0.1:80".parse().unwrap(),
+                is_tls: false,
+                body: Bytes::new(),
+            },
+            cfg.script_timeout,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(err.0, StatusCode::GATEWAY_TIMEOUT);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

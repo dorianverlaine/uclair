@@ -7,6 +7,9 @@
 //! uclair can replace `uhttpd` without asking operators to rewrite their
 //! UCI configuration (and without carrying the 43k-line Caddyfile compiler).
 
+use crate::cgi::{CgiConfig, DEFAULT_SCRIPT_TIMEOUT, UcodePrefix};
+use std::path::PathBuf;
+use std::time::Duration;
 use uclair_core::config::{
     AutoHttpsMode, GlobalConfig, HandlerConfig, RouteConfig, ServerConfig, TlsConfig, UclairConfig,
 };
@@ -82,20 +85,47 @@ pub(crate) fn parse_uhttpd_uci(source: &str) -> anyhow::Result<Vec<UhttpdSection
     Ok(sections)
 }
 
-/// 🧾 Compiles `/etc/config/uhttpd` UCI text directly into [`UclairConfig`].
-pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<UclairConfig> {
+/// 🧾 Compiled UCI configuration plus per-server CGI/ucode settings.
+pub(crate) struct CompiledUci {
+    pub(crate) config: UclairConfig,
+    pub(crate) cgi: Vec<Option<CgiConfig>>,
+}
+
+/// 🧾 Compiles `/etc/config/uhttpd` UCI text directly into [`UclairConfig`]
+/// plus per-server [`CgiConfig`] metadata.
+pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUci> {
     let sections = parse_uhttpd_uci(source)?;
     if sections.is_empty() {
         anyhow::bail!("UCI configuration contains no `config uhttpd` sections");
     }
 
     let mut servers = Vec::new();
+    let mut cgi_configs = Vec::new();
     for section in sections {
         let home = section.home.clone().unwrap_or_else(|| "/www".to_string());
         let index = if section.index_page.is_empty() {
             vec!["index.html".to_string()]
         } else {
             section.index_page.clone()
+        };
+
+        let ucode_prefixes: Vec<UcodePrefix> = section
+            .ucode_prefix
+            .iter()
+            .filter_map(|raw| UcodePrefix::parse(raw))
+            .collect();
+        let section_cgi = if section.cgi_prefix.is_some() || !ucode_prefixes.is_empty() {
+            Some(CgiConfig {
+                docroot: PathBuf::from(&home),
+                cgi_prefix: section.cgi_prefix.clone(),
+                ucode_prefixes,
+                script_timeout: section
+                    .script_timeout
+                    .map(Duration::from_secs)
+                    .unwrap_or(DEFAULT_SCRIPT_TIMEOUT),
+            })
+        } else {
+            None
         };
 
         let static_route = RouteConfig {
@@ -127,6 +157,7 @@ pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<UclairConfig> {
                 routes: vec![static_route.clone()],
                 ..Default::default()
             });
+            cgi_configs.push(section_cgi.clone());
         }
 
         if !section.listen_https.is_empty() {
@@ -154,6 +185,7 @@ pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<UclairConfig> {
                 routes: vec![static_route],
                 ..Default::default()
             });
+            cgi_configs.push(section_cgi);
         }
     }
 
@@ -161,16 +193,25 @@ pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<UclairConfig> {
         anyhow::bail!("UCI `uhttpd` sections define neither `listen_http` nor `listen_https`");
     }
 
-    Ok(UclairConfig {
-        global: GlobalConfig {
-            auto_https: AutoHttpsMode::Off,
-            worker_threads: Some(1),
-            upstream_keepalive_pool_size: Some(16),
+    Ok(CompiledUci {
+        config: UclairConfig {
+            global: GlobalConfig {
+                auto_https: AutoHttpsMode::Off,
+                worker_threads: Some(1),
+                upstream_keepalive_pool_size: Some(16),
+                ..Default::default()
+            },
+            servers,
             ..Default::default()
         },
-        servers,
-        ..Default::default()
+        cgi: cgi_configs,
     })
+}
+
+/// 🧾 Compiles `/etc/config/uhttpd` UCI text directly into [`UclairConfig`].
+#[cfg(test)]
+pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<UclairConfig> {
+    Ok(compile_uhttpd_uci_full(source)?.config)
 }
 
 fn apply_uhttpd_field(
