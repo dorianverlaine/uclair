@@ -342,8 +342,6 @@ impl RuntimeListeners {
 impl ConfigPublisher for RuntimeListeners {
     fn publish_config(&self, config: &PingclairConfig) -> Result<usize, ConfigApplyError> {
         let _publication = self.publication.lock();
-        pingclair_config::compiler::validate_config(config)
-            .map_err(|error| ConfigApplyError::invalid(error.to_string()))?;
         crate::certs::validate_tls_certificate_sources(config)
             .map_err(|error| ConfigApplyError::invalid(error.to_string()))?;
 
@@ -413,12 +411,6 @@ impl ConfigPublisher for RuntimeListeners {
                 .servers
                 .iter()
                 .flat_map(|server| server.names.iter().map(String::as_str)),
-        );
-        // 🔐 A reload that adds or removes a `jwt { from_header … }` changes
-        // which header names are credentials; publish the new set with the
-        // rest of the generation.
-        pingclair_runtime::redaction::set_extra_sensitive_headers(
-            pingclair_config::compiler::jwt_token_headers(config),
         );
         // 🧹 Retire the health series of every upstream this generation no
         // longer contains; the client keeps old children forever otherwise

@@ -28,7 +28,6 @@ path = "src/main.rs"
 
 [dependencies]
 pingclair-core = { path = "../pingclair-core" }
-pingclair-config = { path = "../pingclair-config" }
 pingclair-proxy = { path = "../pingclair-proxy" }
 pingclair-runtime = { path = "../pingclair-runtime" }
 pingclair-static = { path = "../pingclair-static" }

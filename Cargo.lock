@@ -1931,7 +1931,6 @@ dependencies = [
  "libc",
  "log",
  "parking_lot",
- "pingclair-config",
  "pingclair-core",
  "pingclair-proxy",
  "pingclair-runtime",
@@ -1950,20 +1949,6 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "uuid",
-]
-
-[[package]]
-name = "pingclair-config"
-version = "0.0.0"
-dependencies = [
- "http",
- "ipnet",
- "pingclair-core",
- "proptest",
- "regex",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2017,7 +2002,6 @@ dependencies = [
  "ipnet",
  "libc",
  "parking_lot",
- "pingclair-config",
  "pingclair-core",
  "pingclair-fastcgi",
  "pingclair-runtime",

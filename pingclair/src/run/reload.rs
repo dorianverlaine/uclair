@@ -293,10 +293,10 @@ mod tests {
     #[tokio::test]
     async fn reload_executor_returns_non_restart_rejection_when_publisher_reports_invalid() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let config_path = dir.path().join("Pingclairfile");
+        let config_path = dir.path().join("uhttpd");
         std::fs::write(
             &config_path,
-            "{\n admin off\n}\n:18080 {\n respond \"ok\"\n}\n",
+            "config uhttpd 'main'\n\tlist listen_http '127.0.0.1:18080'\n\toption home '/www'\n",
         )
         .unwrap();
 

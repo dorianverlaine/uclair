@@ -8,7 +8,6 @@ members = [
     "pingclair-static",
     "pingclair-runtime",
     "pingclair-tls",
-    "pingclair-config",
 ]
 exclude = [
     "vendor/pingora-core",

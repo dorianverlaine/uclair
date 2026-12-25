@@ -156,20 +156,37 @@ fn configures_acme_server(handler: &pingclair_core::config::HandlerConfig) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pingclair_core::config::{
+        AcmeServerConfig, HandlerConfig, PingclairConfig, RouteConfig, ServerConfig,
+    };
 
     #[test]
-    fn a_wrapped_acme_server_is_still_refused_at_startup() {
-        let source = "https://ca.example.test:8443 {\n\ttls internal\n\troute {\n\t\ttemplates\n\t\tacme_server\n\t}\n}\n";
-        let config = pingclair_config::compile(source)
-            .expect("the shape is valid configuration; only serving it is refused");
-        assert_eq!(acme_server_sites(&config), ["ca.example.test"], "{source}");
+    fn an_acme_server_is_refused_at_startup() {
+        let config = PingclairConfig {
+            servers: vec![ServerConfig {
+                name: Some("ca.example.test".to_string()),
+                routes: vec![RouteConfig {
+                    path: "/".to_string(),
+                    handler: HandlerConfig::AcmeServer(Box::new(AcmeServerConfig::default())),
+                    methods: None,
+                    matcher: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(acme_server_sites(&config), ["ca.example.test"]);
     }
 
     #[test]
     fn an_ordinary_site_names_no_acme_server() {
-        let config =
-            pingclair_config::compile("http://www.example.test:8080 {\n\trespond \"hi\"\n}\n")
-                .expect("compiles");
+        let config = PingclairConfig {
+            servers: vec![ServerConfig {
+                name: Some("www.example.test".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         assert!(acme_server_sites(&config).is_empty());
     }
 }

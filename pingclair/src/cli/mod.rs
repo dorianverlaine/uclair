@@ -89,26 +89,6 @@ pub(crate) enum Commands {
     /// `$PINGCLAIR_TLS_STORE`.
     Environ,
 
-    /// List the installed modules, like `caddy list-modules`
-    #[command(name = "list-modules")]
-    ListModules {
-        /// Print modules in JSON format
-        #[arg(long)]
-        json: bool,
-        /// Print version information
-        #[arg(long)]
-        versions: bool,
-        /// Print package provenance (`pingclair`) and `caddy_module` counterparts
-        #[arg(long)]
-        packages: bool,
-        /// Skip printing standard modules
-        ///
-        /// Everything in this build is standard, so this prints nothing; the
-        /// flag exists so a script written for `caddy list-modules` runs.
-        #[arg(short = 's', long)]
-        skip_standard: bool,
-    },
-
     /// Print build information, like `caddy build-info`
     #[command(name = "build-info")]
     BuildInfo,
@@ -216,55 +196,6 @@ pub(crate) enum Commands {
         /// 🧾 Configuration format; overrides the filename extension.
         #[arg(long, value_enum)]
         adapter: Option<config::ConfigAdapter>,
-    },
-
-    /// Adapt a Pingclairfile to JSON and print it in this server's own schema
-    ///
-    /// 🚫 Unlike `caddy adapt`, the output is not Caddy's `{"apps":…}` shape
-    /// and Caddy cannot load it: it is the configuration format that
-    /// `validate` and `run` both take. The two schemas
-    /// share no top-level key and no handler name, so `adapt`'s output is
-    /// portable between Pingclair installations and not between servers.
-    Adapt {
-        /// Path to the configuration file (defaults to Pingclairfile or
-        /// Caddyfile in the current directory)
-        #[arg(short, long)]
-        config: Option<String>,
-
-        /// Format the JSON output with indentation
-        #[arg(short, long)]
-        pretty: bool,
-
-        /// Accepted for compatibility; `adapt` always validates its output now
-        #[arg(long)]
-        validate: bool,
-
-        /// Print a migration report for third-party Caddy module directives
-        /// instead of JSON
-        #[arg(long)]
-        report: bool,
-    },
-
-    /// Format the configuration and print the result, like `caddy fmt`
-    ///
-    /// Exits non-zero when the input was not already formatted, so it can be
-    /// used as a check the way `caddy fmt` is. `--overwrite` rewrites the file
-    /// and exits 0.
-    Fmt {
-        /// Path to the configuration file (`-` reads stdin)
-        path: Option<String>,
-
-        /// Path to the configuration file; `caddy fmt`'s spelling of the above
-        #[arg(long, value_name = "PATH")]
-        config: Option<String>,
-
-        /// Overwrite the input file instead of printing
-        #[arg(short, long, visible_short_alias = 'w')]
-        overwrite: bool,
-
-        /// Print a visual diff instead of the formatted output
-        #[arg(short, long)]
-        diff: bool,
     },
 
     /// Hash a password for basic_auth (bcrypt)
