@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 
-use super::{TestServer, no_proxy_client};
+use super::TestServer;
 
 /// 🔢 The value of one unlabelled Prometheus counter.
 fn counter_value(metrics: &str, name: &str) -> f64 {
@@ -29,7 +29,6 @@ fn counter_value(metrics: &str, name: &str) -> f64 {
 async fn a_client_that_closes_without_a_handshake_is_counted_not_logged_as_error() {
     let config = r#"
         {
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
             http_port __PINGCLAIR_TEST_HTTP_PORT__
             metrics
         }
@@ -39,7 +38,7 @@ async fn a_client_that_closes_without_a_handshake_is_counted_not_logged_as_error
 
             @readiness path __PINGCLAIR_TEST_READINESS_PATH__
             respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-            respond "ok"
+            metrics /metrics
         }
     "#;
     let mut server = TestServer::new_pingclairfile(config);
@@ -59,15 +58,20 @@ async fn a_client_that_closes_without_a_handshake_is_counted_not_logged_as_error
         .expect("write the non-TLS bytes");
     drop(stream);
 
-    let client = no_proxy_client();
+    let metrics_client = reqwest::Client::builder()
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .http1_only()
+        .build()
+        .unwrap();
     let mut metrics = String::new();
     let mut counted = 0.0;
     for _ in 0..50 {
-        metrics = client
-            .get(server.admin_url("/metrics"))
+        metrics = metrics_client
+            .get(server.tls_url(0, "localhost", "/metrics"))
             .send()
             .await
-            .expect("the admin metrics endpoint must answer")
+            .expect("the metrics route must answer")
             .text()
             .await
             .expect("metrics body");

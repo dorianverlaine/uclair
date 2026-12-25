@@ -89,7 +89,6 @@ static.example {
       "error_pages": {}
     }
   ],
-  "admin": null,
   "global": {
     "email": null,
     "http_port": 80,

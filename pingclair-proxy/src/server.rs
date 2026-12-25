@@ -77,8 +77,6 @@ pub enum ConfigApplyErrorKind {
     Invalid,
     /// 🔁 A listener/process setting cannot safely change without rebuilding sockets.
     RestartRequired,
-    /// 🔐 The request authenticated against an Admin policy that has since changed.
-    StaleAuthorization,
     /// 💥 The runtime publisher needed by this process is unavailable.
     Unavailable,
 }
@@ -86,7 +84,7 @@ pub enum ConfigApplyErrorKind {
 /// 🚫 A fail-closed control-plane publication error.
 #[derive(Debug, Clone)]
 pub struct ConfigApplyError {
-    /// 🧭 Stable category used by the Admin API to choose an HTTP status.
+    /// 🧭 Stable category used by reload reporting.
     pub kind: ConfigApplyErrorKind,
     /// 📝 Operator-facing reason naming the setting that did not apply.
     pub message: String,
@@ -109,14 +107,6 @@ impl ConfigApplyError {
         }
     }
 
-    /// 🔐 Creates a stale-authorization rejection.
-    pub fn stale_authorization(message: impl Into<String>) -> Self {
-        Self {
-            kind: ConfigApplyErrorKind::StaleAuthorization,
-            message: message.into(),
-        }
-    }
-
     /// 💥 Creates a rejection when no complete runtime publisher is available.
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self {
@@ -134,19 +124,13 @@ impl std::fmt::Display for ConfigApplyError {
 
 impl std::error::Error for ConfigApplyError {}
 
-/// 📣 The one publication path used by Admin and signal reloads.
+/// 📣 The one publication path used by signal and control-socket reloads.
 pub trait ConfigPublisher: Send + Sync {
-    /// 🧪 Prepares the complete document, then publishes every listener and Admin
-    /// policy or none. `expected_admin_revision` binds a mutation to the policy
-    /// that authenticated it, preventing an old key's queued request from
-    /// landing after key rotation.
-    /// 📄 Admin writes retain their raw document, including traversal metadata;
-    /// signal reloads pass no document and publish the canonical serialization.
+    /// 🧪 Prepares the complete document, then publishes every listener
+    /// generation or none.
     fn publish_config(
         &self,
         config: &pingclair_core::config::PingclairConfig,
-        expected_admin_revision: Option<u64>,
-        document: Option<&serde_json::Value>,
     ) -> Result<usize, ConfigApplyError>;
 }
 

@@ -5,8 +5,8 @@
 //!
 //! `run_server` is one sequence with an order that matters: build the Pingora
 //! server, prepare every certificate source, place sites on addresses, bind
-//! and register listeners, start HTTP/3, start the Admin API, install signal
-//! handlers, and only then announce readiness. Several of those steps are
+//! and register listeners, start HTTP/3, install signal handlers, and only
+//! then announce readiness. Several of those steps are
 //! ordering constraints rather than steps — announcing readiness before the
 //! listeners exist is what makes a rolling deploy drop requests, and it is a
 //! one-line mistake to make.
@@ -20,7 +20,6 @@
 //! - `sites` — which site answers on which address.
 //! - `listeners` — bind-probing, TLS and the PROXY-protocol ingress for each
 //!   address.
-//! - `admin` — the Admin API.
 //! - `reload` — the SIGUSR1 reload listener.
 //!
 //! 🛑 Shutdown lives in `crate::shutdown` and the descriptor check in
@@ -38,7 +37,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-mod admin;
 mod certificates;
 mod listeners;
 #[cfg(unix)]
@@ -148,22 +146,21 @@ pub(crate) fn run_server_with_adapter(
         tracing::info!("🔐 Auto HTTPS: disabled");
     }
 
-    // 📡 An admin-only process must stay alive even without data-plane
-    // listeners. A configuration with no site and no Admin API has nothing to
-    // keep alive, so it is either an explicit choice (`allow_empty`) or a
-    // mistake the loader should already have caught.
+    // 📡 A configuration with no site has nothing to serve, so it is either an
+    // explicit choice (`allow_empty`) or a mistake the loader should already
+    // have caught.
     if !config.serves_anything() {
         if config.global.allow_empty {
             tracing::warn!(
-                "⚠️ No HTTP servers or admin API configured; `allow_empty` is \
-                 set, so this process is deliberately idle and exits now"
+                "⚠️ No HTTP servers configured; `allow_empty` is set, so this \
+                 process is deliberately idle and exits now"
             );
             return Ok(());
         }
         anyhow::bail!(
-            "🚫 No HTTP servers or admin API configured; refusing to start a \
-             process that would exit without serving. Add a site or listener, enable the Admin \
-             API, or set `allow_empty` if an idle process is intentional."
+            "🚫 No HTTP servers configured; refusing to start a process that \
+             would exit without serving. Add a site or set `allow_empty` if an \
+             idle process is intentional."
         );
     }
 
@@ -205,10 +202,7 @@ pub(crate) fn run_server_with_adapter(
     // specific address that shares its port with a wildcard is served through
     // the wildcard from here on, so every listener
     // below — TCP, TLS, PROXY protocol, and HTTP/3's UDP socket — is derived
-    // from one address per port (#246). The Admin API keeps the document the
-    // operator wrote, as it does after a reload.
-    let active_document = serde_json::to_value(&config)
-        .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+    // from one address per port (#246).
     let config = bind_and_fold_listeners(&config, automatic_http_available)
         .map_err(|conflict| anyhow::anyhow!("🚫 {conflict}"))?
         .into_owned();
@@ -264,7 +258,7 @@ pub(crate) fn run_server_with_adapter(
         .iter()
         .flat_map(|server| server.proxy_protocol_listen.iter().cloned())
         .collect();
-    // 🧭 The JSON/Admin `listener_options` form of the same policy. The DSL
+    // 🧭 The JSON `listener_options` form of the same policy. The DSL
     // lowers it into each server's `proxy_protocol_listen`; JSON documents do
     // not pass through that lowering, so apply the addressed option here, at
     // the one point every loader reaches. `Some(false)` removes a server-level
@@ -339,65 +333,22 @@ pub(crate) fn run_server_with_adapter(
         pool_size: server.configuration.upstream_keepalive_pool_size,
         worker_threads: server.configuration.threads,
         tcp_listeners: port_proxies.read().len(),
-        admin_listener: config.admin.as_ref().is_some_and(|admin| admin.enabled),
     });
 
     #[cfg(unix)]
     let (stop_requested, stop_watch) = tokio::sync::watch::channel(false);
 
-    // 🛑 `POST /stop` notifies this; the shutdown task treats it like SIGTERM.
-    let admin_shutdown = Arc::new(tokio::sync::Notify::new());
-    // 🚫 Caddy disables SIGUSR1 reloads once the Admin API has changed the
-    // config; this flag records that transition.
-    let api_changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // 🔐 Admin access and every data-plane listener share one transaction
-    // publisher. A reload therefore either publishes all prepared policy or
-    // leaves the startup generation untouched.
-    let admin_listen = config
-        .admin
-        .as_ref()
-        .map(|admin| admin.listen.clone())
-        .unwrap_or_else(|| "localhost:2019".to_string());
-    let admin_listener_available = config.admin.as_ref().is_some_and(|admin| admin.enabled);
-    // 📦 Admin publishes the written document (captured before the shared
-    // port fold) with its access policy, so a read keeps one complete
-    // generation even when a reload changes the running config.
-    let admin_policy = Arc::new(pingclair_api::AdminPolicy::new(
-        admin_listen,
-        config.admin.as_ref(),
-        admin_listener_available,
-        active_document,
-    ));
     let config_publisher: Arc<dyn pingclair_proxy::server::ConfigPublisher> =
         Arc::new(RuntimeListeners::new(
             RuntimePublisherInputs {
-                #[cfg(unix)]
-                bootstrap: crate::runtime_listeners::BootstrapRuntime {
-                    handle: bg_handle.clone(),
-                    configuration: server.configuration.clone(),
-                    shutdown: stop_watch.clone(),
-                    trusted_proxy_manager: trusted_proxy_manager.clone(),
-                },
                 port_proxies: port_proxies.clone(),
                 tls_manager: tls_manager.clone(),
-                admin_policy: admin_policy.clone(),
                 listener_policies: listener_security_by_address,
                 automatic_http_available,
-                api_changed: api_changed.clone(),
             },
             config.clone(),
             prepared_listener_policies,
         ));
-
-    // 🔧 Admin API, bound now so a taken port stops startup; see `admin`.
-    admin::start(
-        &config,
-        admin::AdminShared {
-            shutdown: admin_shutdown.clone(),
-            publisher: config_publisher.clone(),
-            policy: admin_policy.clone(),
-        },
-    )?;
 
     // 🛑🔔 Claim every signal handler before the readiness announcement below.
     //
@@ -429,7 +380,6 @@ pub(crate) fn run_server_with_adapter(
             config_path.clone(),
             adapter,
             config_publisher.clone(),
-            api_changed.clone(),
         ));
         match reload_signals {
             Ok(signals) => {
@@ -466,7 +416,7 @@ pub(crate) fn run_server_with_adapter(
     bg_handle.spawn(pingclair_proxy::dns::run(default_dns_interval));
 
     // ========================================
-    // 🛑 Graceful shutdown (SIGINT, SIGTERM, admin `POST /stop`)
+    // 🛑 Graceful shutdown (SIGINT, SIGTERM)
     // ========================================
     // 🧭 The order lives in `crate::shutdown`. The listener records a stop
     // request from now on, Pingora reads it through `SignalWatch` and closes
@@ -475,7 +425,6 @@ pub(crate) fn run_server_with_adapter(
     #[cfg(unix)]
     bg_handle.spawn(crate::shutdown::listen_for_stop(
         stop_signals,
-        admin_shutdown.clone(),
         stop_requested,
     ));
     bg_handle.spawn(crate::shutdown::drain_then_exit(

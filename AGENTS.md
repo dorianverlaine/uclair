@@ -326,8 +326,8 @@ redesign helps, create a measurement task instead.
 Do not use `pingclair-core` as the default destination for concepts that lack
 an obvious home. Before adding a new abstraction there, ask whether it
 belongs to `pingclair-config`, `pingclair-proxy`, `pingclair-static`,
-`pingclair-tls`, `pingclair-api`, the top-level `pingclair` runtime, or a new
-focused crate. Code belongs in core when multiple crates genuinely share the
+`pingclair-tls`, the top-level `pingclair` runtime, or a new focused crate.
+Code belongs in core when multiple crates genuinely share the
 abstraction and placing it elsewhere would invert ownership; do not add code
 to core merely because many crates already depend on it.
 

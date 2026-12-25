@@ -15,8 +15,8 @@
 
 use super::{Cli, Commands};
 use crate::addr::{host_only, listen_for_site, upstream_hostport};
-use crate::cli::admin::{admin_request, trust_internal_ca};
 use crate::cli::service::manage_system_service;
+use crate::cli::trust::trust_internal_ca;
 use crate::paths::{
     DefaultConfig, resolve_config_path, resolve_default_config, tls_store_dir, tls_store_dir_with,
 };
@@ -175,31 +175,6 @@ const NON_HANDLER_MODULES: [&str; 6] = [
     "http.encoders.zstd",
 ];
 
-/// 📊 The admin API modules this build implements, under Caddy's own names.
-///
-/// 🚫 Caddy's standard build registers four — `load`, `metrics`, `pki` and
-/// `reverse_proxy` — and this build has two of them. The other two are **left
-/// out** rather than papered over: printing a bare `admin-api` tag, which is
-/// what this listing did, says something is there and gives nothing that can be
-/// asked a follow-up question. A migration checklist asking "does this build
-/// expose the admin pieces I depend on?" got "yes" from the listing and a 404
-/// from `/pki/`.
-///
-/// 📌 The authority for what is in this list is the route match in
-/// `pingclair-api/src/server.rs` — that is where `/load`, `/metrics` and
-/// `/reverse_proxy/upstreams` are answered, and where `/pki/` is not. There is
-/// no route table to derive it from, so the tie is a comment, the unit test
-/// below, and the live probe in `admin_compat.rs` rather than a derivation.
-///
-/// 🚫 `admin.api.pki` stays out: this build answers `404` for `/pki/`, and
-/// advertising a module whose endpoint is missing is exactly what the bare
-/// `admin-api` tag did (#151).
-const ADMIN_API_MODULES: [&str; 3] = [
-    "admin.api.load",
-    "admin.api.metrics",
-    "admin.api.reverse_proxy",
-];
-
 /// 📡 Modules a Caddy build gains from the DNS-provider plugin ecosystem.
 ///
 /// 📌 Caddy's own listing does not carry these, because a DNS-01 provider is a
@@ -259,7 +234,6 @@ fn module_ids() -> Vec<String> {
             None => format!("pingclair.handlers.{}", module.directive),
         })
         .chain(NON_HANDLER_MODULES.iter().map(|name| name.to_string()))
-        .chain(ADMIN_API_MODULES.iter().map(|name| name.to_string()))
         .chain(PLUGIN_MODULES.iter().map(|name| name.to_string()))
         .chain(
             NATIVE_PLUGIN_CAPABILITIES
@@ -431,44 +405,24 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
         Commands::Run {
             path,
             config,
-            mut adapter,
-            resume,
+            adapter,
             watch,
         } => {
             let config = config.or(path);
-            // 🧭 An omitted path can start empty; an explicit path must still load.
-            let mut config_path = match resolve_default_config(config.as_deref()) {
+            // 🧭 An explicit path must load, and an omitted path uses the
+            // default Pingclairfile/Caddyfile when one exists.
+            let config_path = match resolve_default_config(config.as_deref()) {
                 DefaultConfig::Given(path) | DefaultConfig::Found(path) => path,
-                DefaultConfig::Missing => String::new(),
-            };
-            if resume {
-                let autosave = tls_store_dir().join("autosave.json");
-                if autosave.is_file() {
-                    tracing::info!(
-                        "📥 Resuming configuration from autosave: {}",
-                        autosave.display()
-                    );
-                    config_path = autosave.to_string_lossy().to_string();
-                    adapter = None;
-                } else {
-                    tracing::warn!(
-                        "⚠️ --resume requested but no autosave exists at {}; \
-                         falling back to the config path",
-                        autosave.display()
+                DefaultConfig::Missing => {
+                    anyhow::bail!(
+                        "❌ No configuration file found; pass a path or create a Pingclairfile \
+                         or Caddyfile"
                     );
                 }
-            }
-            let config = if config_path.is_empty() {
-                tracing::info!(
-                    "🚀 Starting Pingclair with an empty configuration (admin API only)"
-                );
-                // 📡 Caddy enables the default admin endpoint even with no HTTP sites.
-                pingclair_config::compile("{\n admin 127.0.0.1:2019\n}\n")?
-            } else {
-                tracing::info!("🚀 Starting Pingclair with config: {}", config_path);
-                super::config::load(&config_path, adapter)
-                    .map_err(|error| anyhow::anyhow!("❌ Failed to load config: {error}"))?
             };
+            tracing::info!("🚀 Starting Pingclair with config: {}", config_path);
+            let config = super::config::load(&config_path, adapter)
+                .map_err(|error| anyhow::anyhow!("❌ Failed to load config: {error}"))?;
 
             // 🔀 A global `log { output … }` block points the process log at a
             // file, so it has to be applied here — where the configuration
@@ -476,10 +430,10 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
             // before the file has been read. See `crate::logging`.
             crate::logging::apply_process_log_for_config(&config);
 
-            if watch && (config_path.is_empty() || config_path == "-") {
+            if watch && config_path == "-" {
                 tracing::warn!("👀 No configuration file to watch; continuing without a watcher");
             }
-            if watch && !config_path.is_empty() && config_path != "-" {
+            if watch && config_path != "-" {
                 // 👀 `--watch` reloads the config file after every change,
                 // like Caddy's local-development flag. Polling the mtime is
                 // deliberately simple: correctness matters, latency does not.
@@ -514,24 +468,6 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
             )?;
         }
 
-        Commands::Reload { config, address } => {
-            let path = resolve_config_path(config.as_deref());
-            let source = std::fs::read_to_string(&path)
-                .map_err(|error| anyhow::anyhow!("❌ Failed to read {path}: {error}"))?;
-            let (content_type, body) = if path.ends_with(".json") {
-                ("application/json".to_string(), source)
-            } else {
-                ("text/caddyfile".to_string(), source)
-            };
-            let (status, response) =
-                admin_request("POST", "/load", Some(&content_type), Some(&body), &address)?;
-            if status != 200 {
-                let detail = response.lines().next().unwrap_or("").to_string();
-                anyhow::bail!("❌ Reload failed ({status}): {detail}");
-            }
-            println!("✅ Configuration reloaded successfully");
-        }
-
         Commands::Start { config } => {
             let path = resolve_config_path(config.as_deref());
             let executable = std::env::current_exe()?;
@@ -552,15 +488,6 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                 "✅ Pingclair started in the background (pid {})",
                 child.id()
             );
-        }
-
-        Commands::Stop { address } => {
-            let (status, response) = admin_request("POST", "/stop", None, None, &address)?;
-            if status != 200 {
-                let detail = response.lines().next().unwrap_or("").to_string();
-                anyhow::bail!("❌ Stop failed ({status}): {detail}");
-            }
-            println!("✅ Pingclair stopped");
         }
 
         Commands::Completion { shell } => {
@@ -646,7 +573,7 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                     "release"
                 }
             );
-            println!("features: http/3, tls, acme, admin-api, metrics, templates");
+            println!("features: http/3, tls, acme, metrics, templates");
         }
 
         Commands::Manpage { directory } => {
@@ -1405,7 +1332,6 @@ mod tests {
                     || id.starts_with("http.encoders.")
                     || id.starts_with("pingclair.")
                     || id.starts_with("tls")
-                    || id.starts_with("admin.api.")
                     || id.starts_with("dns.providers.")
                     || id.starts_with("caddy."),
                 "`{id}` is neither a Caddy module ID nor namespaced as ours, so a reader \
@@ -1427,38 +1353,6 @@ mod tests {
             .map(|module| module.directive)
             .collect();
         assert_eq!(directives, sorted, "the module table is out of order");
-    }
-
-    /// 📊 The admin API half of the listing names what is actually there.
-    ///
-    /// 🤡 The listing printed a bare `admin-api` tag, so a migration checklist
-    /// asking "do you expose `/pki/`?" got "yes, something admin-shaped" from
-    /// the inventory and a 404 from the endpoint. The four names Caddy
-    /// registers are `admin.api.load`, `admin.api.metrics`, `admin.api.pki` and
-    /// `admin.api.reverse_proxy`; this build answers three of them.
-    ///
-    /// 📌 Measured on 2026-09-23 against a running server: `POST /load` answers
-    /// 400 to a bad body — the endpoint exists — `GET /metrics` answers 200,
-    /// and `GET /pki/` answers 404. `GET /reverse_proxy/upstreams` was in that
-    /// 404 group then and is answered now, which is why it moved into the list
-    /// (#151). The live half of this check is the probe in `admin_compat.rs`.
-    #[test]
-    fn the_admin_api_half_names_only_the_endpoints_that_answer() {
-        let ids = module_ids();
-        for present in [
-            "admin.api.load",
-            "admin.api.metrics",
-            "admin.api.reverse_proxy",
-        ] {
-            assert!(ids.contains(&present.to_string()), "`{present}` is missing");
-        }
-        // 🚫 `pki` is the one name Caddy registers that this build must not
-        // advertise: `/pki/` answers 404, and a listing that claims otherwise
-        // is the failure the bare `admin-api` tag already caused.
-        assert!(
-            !ids.contains(&"admin.api.pki".to_string()),
-            "`admin.api.pki` is listed, but this build answers 404 for `/pki/`"
-        );
     }
 
     /// 🏷️ The three sources are labelled by namespace, not by a marker line,

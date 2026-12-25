@@ -72,9 +72,8 @@ enum WriterMessage {
 /// 📌 This is the *process* sink — the server's own diagnostics — and not the
 /// access log, which has its own writers and rotation in
 /// `pingclair_proxy::access_log`. A global `log { output … }` block configures
-/// this one: Caddy sends its lifecycle messages ("admin endpoint started",
-/// "serving initial configuration") to the default logger, and the block is
-/// how an operator points those at a file.
+/// this one: Caddy sends its lifecycle messages to the default logger, and the
+/// block is how an operator points those at a file.
 pub(crate) enum ProcessSink {
     Stdout(std::io::Stdout),
     Stderr(std::io::Stderr),

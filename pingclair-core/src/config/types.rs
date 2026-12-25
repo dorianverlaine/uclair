@@ -22,7 +22,7 @@
 //! So every type below that names key material, names a trust anchor, or
 //! decides how hard an identity is checked carries
 //! `#[serde(deny_unknown_fields)]`: [`TlsConfig`], [`ClientAuthConfig`],
-//! [`TrustPool`], [`UpstreamTlsConfig`], [`AdminConfig`], the `pki` and
+//! [`TrustPool`], [`UpstreamTlsConfig`], the `pki` and
 //! `acme_server` types, and the DNS-01 types that hold provider credentials.
 //! A typo there is a load failure, not a weaker server.
 //!
@@ -67,10 +67,6 @@ pub struct PingclairConfig {
     #[serde(default)]
     pub servers: Vec<ServerConfig>,
 
-    /// Admin API configuration
-    #[serde(default)]
-    pub admin: Option<AdminConfig>,
-
     /// Global configuration
     #[serde(default)]
     pub global: GlobalConfig,
@@ -83,14 +79,14 @@ pub struct PingclairConfig {
 impl PingclairConfig {
     /// 🚫 Whether anything would answer if this configuration were run.
     ///
-    /// An HTTP site and an enabled Admin API each count. A document with
-    /// neither is not a server configuration: it starts, logs that it has
-    /// nothing to do, and exits 0, which a supervisor cannot distinguish from a
-    /// successful stop or a deploy that found the wrong file. Both `validate`
-    /// and `run` therefore refuse it unless [`GlobalConfig::allow_empty`] says
-    /// the idle process is intentional.
+    /// An HTTP site is the only thing that counts. A document with no site is
+    /// not a server configuration: it starts, logs that it has nothing to do,
+    /// and exits 0, which a supervisor cannot distinguish from a successful
+    /// stop or a deploy that found the wrong file. Both `validate` and `run`
+    /// therefore refuse it unless [`GlobalConfig::allow_empty`] says the idle
+    /// process is intentional.
     pub fn serves_anything(&self) -> bool {
-        !self.servers.is_empty() || self.admin.as_ref().is_some_and(|admin| admin.enabled)
+        !self.servers.is_empty()
     }
 }
 
@@ -253,12 +249,12 @@ pub struct GlobalConfig {
 
     /// 🚫 Whether a configuration with nothing to serve is accepted on purpose.
     ///
-    /// A document with no HTTP site and no enabled Admin API describes a
-    /// process that would start, log a warning, and exit 0. A
-    /// supervisor cannot tell that apart from a successful stop or a broken
-    /// deploy, so it is refused by default. This toggle is the explicit escape
-    /// hatch for a process that is genuinely meant to sit idle — for example a
-    /// placeholder instance during a staged migration.
+    /// A document with no HTTP site describes a process that would start, log
+    /// a warning, and exit 0. A supervisor cannot tell that apart from a
+    /// successful stop or a broken deploy, so it is refused by default. This
+    /// toggle is the explicit escape hatch for a process that is genuinely
+    /// meant to sit idle — for example a placeholder instance during a staged
+    /// migration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_empty: bool,
 
@@ -2017,12 +2013,11 @@ pub enum HandlerConfig {
 
     /// 📊 Serves the Prometheus scrape endpoint from inside a site.
     ///
-    /// The admin API has always exposed `/metrics`; this puts the same numbers
-    /// on a normal route, so a scrape can reach them without the admin socket
-    /// being reachable at all. That is the whole point of the directive
-    /// upstream: metrics and administration are different trust boundaries, and
-    /// wiring them to the same listener forces an operator to expose one to get
-    /// the other.
+    /// This puts the Prometheus numbers on a normal route instead of an
+    /// administration listener. That is the point of the directive upstream:
+    /// metrics and administration are different trust boundaries, and wiring
+    /// them to the same listener forces an operator to expose one to get the
+    /// other.
     ///
     /// 🛡️ Nothing here restricts who may scrape. The route is as open as the
     /// site it sits in, so an endpoint on a public site wants a matcher or a
@@ -3711,41 +3706,6 @@ pub fn default_health_body_limit() -> usize {
     64 * 1024
 }
 
-/// Admin API configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AdminConfig {
-    /// Listen address
-    pub listen: String,
-
-    /// Enable admin API
-    #[serde(default = "default_admin_enabled")]
-    pub enabled: bool,
-
-    /// 🔑 API key for authentication.
-    ///
-    /// 🙈 Wrapped so a `{:?}` on this struct — or on anything containing it,
-    /// which includes the whole configuration — cannot print the key.
-    pub api_key: Option<crate::config::SecretString>,
-
-    /// 🌐 `Origin`/`Host` values allowed to reach the admin API.
-    ///
-    /// Empty means Caddy's default: the listen address itself, plus loopback.
-    /// The check exists because the admin API can rewrite the whole
-    /// configuration, so a browser page on any origin being able to POST to it
-    /// would be a full compromise via a single visited link.
-    #[serde(default)]
-    pub origins: Vec<String>,
-
-    /// 🛡️ Whether to enforce the origin check even on loopback.
-    ///
-    /// Off by default, matching Caddy: a developer curling their own admin
-    /// endpoint sends no `Origin` at all, and refusing that would make the API
-    /// unusable from the command line for no security gain.
-    #[serde(default)]
-    pub enforce_origin: bool,
-}
-
 /// 🔎 The options an addressed `servers` block set for one normalized address.
 ///
 /// 📌 A scan rather than a map lookup, on purpose: the block is keyed by the
@@ -3806,35 +3766,6 @@ impl ServerConfig {
             .map(|address| normalize_listen_addr(address))
             .collect()
     }
-}
-
-/// 🎧 Reads a listen address the way this project spells them.
-///
-/// A bare `:2019` means "every interface", which is the ordinary Caddy spelling
-/// and what the data plane's own listeners use — Pingora accepts it directly.
-/// `SocketAddr` does not, so anything that needs a real `SocketAddr` has to fill
-/// the host in first.
-///
-/// 🤡 The Admin listener did not. It called `.parse().expect()`, so `admin :2019`
-/// — a correct, documented configuration, and the spelling this repository's own
-/// test fixtures use — panicked at startup. In release, where the profile sets
-/// `panic = "abort"`, that is the whole process; in debug it killed only the
-/// Admin thread, so the server came up serving traffic with no Admin API and one
-/// panic line to explain it.
-///
-/// `None` means nothing can bind this. A host *name* is `None` on purpose: this
-/// binds a socket, it does not resolve, and quietly picking one of several
-/// resolved addresses would be a listener the operator did not choose.
-pub fn parse_listen_addr(listen: &str) -> Option<std::net::SocketAddr> {
-    if let Some(port) = listen.strip_prefix(':') {
-        let port: u16 = port.parse().ok()?;
-        return Some(std::net::SocketAddr::from(([0, 0, 0, 0], port)));
-    }
-    listen.parse().ok()
-}
-
-fn default_admin_enabled() -> bool {
-    true
 }
 
 /// Global logging configuration
@@ -4903,11 +4834,6 @@ mod tests {
             "UpstreamTlsConfig",
             r#"{"trusted_ca_cert": ["-----BEGIN CERTIFICATE-----"]}"#,
             "trusted_ca_cert",
-        );
-        refuses::<AdminConfig>(
-            "AdminConfig",
-            r#"{"listen": "localhost:2019", "api_keys": "s3cret"}"#,
-            "api_keys",
         );
         refuses::<PkiAuthority>("PkiAuthority", r#"{"id": "local", "roots": {}}"#, "roots");
         refuses::<PkiKeyPair>(

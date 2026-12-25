@@ -33,7 +33,6 @@ pingclair-proxy = { path = "../pingclair-proxy" }
 pingclair-runtime = { path = "../pingclair-runtime" }
 pingclair-static = { path = "../pingclair-static" }
 pingclair-tls = { path = "../pingclair-tls" }
-pingclair-api = { path = "../pingclair-api" }
 
 # Single TLS stack: BoringSSL everywhere. HTTP/3 and its quiche dependency are
 # cut from Petitclair, but Pingora's listener and client_auth still use the

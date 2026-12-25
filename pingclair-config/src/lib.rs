@@ -233,13 +233,6 @@ fn merge_files(
         }
         final_config.servers.extend(config.servers);
 
-        // 🗂️ Two admin listeners is not a shape the runtime has, so a second
-        // file naming one is refused rather than quietly replacing the first.
-        if let Some(admin) = config.admin {
-            claims.claim("admin", path.as_ref())?;
-            final_config.admin = Some(admin);
-        }
-
         merge_globals(
             &mut final_config.global,
             config.global,
@@ -1704,24 +1697,6 @@ mod tests {
     }
 
     #[test]
-    fn test_compile_admin_listen() {
-        let source = r#"{
-            admin 127.0.0.1:2019
-        }
-
-        example.com {
-            listen :80
-            respond "OK"
-        }"#;
-
-        let config = compile(source).unwrap();
-        let admin = config.admin.as_ref().expect("admin config");
-        assert_eq!(admin.listen, "127.0.0.1:2019");
-        assert!(admin.enabled);
-        assert!(admin.api_key.is_none());
-    }
-
-    #[test]
     fn test_compile_admin_off() {
         let source = r#"{
             admin off
@@ -1733,29 +1708,24 @@ mod tests {
         }"#;
 
         let config = compile(source).unwrap();
-        let admin = config.admin.as_ref().expect("admin config");
-        assert!(!admin.enabled);
+        assert_eq!(config.servers.len(), 1);
     }
 
+    /// 🚫 Petitclair has no Admin API; only Caddy's explicit `admin off`
+    /// spelling stays accepted so existing configs keep loading.
     #[test]
-    fn test_compile_admin_with_api_key() {
-        let source = r#"{
-            admin 127.0.0.1:2019 s3cret-token
+    fn test_compile_admin_endpoint_is_refused() {
+        for source in [
+            "{\n admin 127.0.0.1:2019\n}\nexample.com {\n respond \"OK\"\n}\n",
+            "{\n admin 127.0.0.1:2019 s3cret-token\n}\nexample.com {\n respond \"OK\"\n}\n",
+            "{\n admin :2019 {\n origins http://admin.example.com\n }\n}\nexample.com {\n respond \"OK\"\n}\n",
+        ] {
+            let error = compile(source).expect_err("an enabled Admin API must be refused");
+            assert!(
+                error.to_string().contains("Admin API"),
+                "the error must say the Admin API is gone: {error}"
+            );
         }
-
-        example.com {
-            listen :80
-            respond "OK"
-        }"#;
-
-        let config = compile(source).unwrap();
-        let admin = config.admin.as_ref().expect("admin config");
-        assert_eq!(admin.listen, "127.0.0.1:2019");
-        assert!(admin.enabled);
-        assert_eq!(
-            admin.api_key.as_ref().map(|key| key.expose()),
-            Some("s3cret-token")
-        );
     }
 
     #[test]

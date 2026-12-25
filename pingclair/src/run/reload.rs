@@ -4,11 +4,11 @@
 //! 🔔 Disk-reload execution shared by `SIGUSR1` and the Unix control socket.
 //!
 //! A reload re-reads the configuration file the process started from and hands
-//! the result to the same publisher the Admin API uses, so a signal, a synchronous
-//! `ExecReload=` control request, and `/load` can never disagree about what
-//! "the running configuration" means. The whole reload either lands or leaves
-//! the previous generation serving; every outcome is logged, printed, reported
-//! to systemd, and returned directly to synchronous control callers.
+//! the result to the same publisher a signal and a synchronous `ExecReload=`
+//! control request share, so they can never disagree about what "the running
+//! configuration" means. The whole reload either lands or leaves the previous
+//! generation serving; every outcome is logged, printed, reported to systemd,
+//! and returned directly to synchronous control callers.
 
 use crate::control::ControlResponse;
 use crate::systemd::{
@@ -17,7 +17,6 @@ use crate::systemd::{
 };
 use pingclair_proxy::server::{ConfigApplyError, ConfigApplyErrorKind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 🔔 The reload signals, claimed before readiness.
 ///
@@ -50,7 +49,6 @@ pub(crate) struct ReloadExecutor {
     config_path: String,
     adapter: Option<crate::cli::config::ConfigAdapter>,
     publisher: Arc<dyn pingclair_proxy::server::ConfigPublisher>,
-    api_changed: Arc<AtomicBool>,
     /// 🔒 Serializes overlapping signal and control-socket reloads so two
     /// concurrent triggers publish and notify systemd in one clean order.
     reload_lock: tokio::sync::Mutex<()>,
@@ -61,13 +59,11 @@ impl ReloadExecutor {
         config_path: String,
         adapter: Option<crate::cli::config::ConfigAdapter>,
         publisher: Arc<dyn pingclair_proxy::server::ConfigPublisher>,
-        api_changed: Arc<AtomicBool>,
     ) -> Self {
         Self {
             config_path,
             adapter,
             publisher,
-            api_changed,
             reload_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -76,19 +72,6 @@ impl ReloadExecutor {
     /// and returns the structured outcome for synchronous control callers.
     pub(crate) async fn reload_from_disk(&self, trigger: &str) -> ControlResponse {
         let _guard = self.reload_lock.lock().await;
-
-        if self.api_changed.load(Ordering::SeqCst) {
-            let reason = "the Admin API changed the configuration after startup";
-            tracing::warn!("🚫 {trigger} reload disabled: {reason} (Caddy semantics)");
-            // 📣 An operator who triggered the reload deserves to know it was
-            // ignored rather than inferring it from a status line that never moves.
-            notify_systemd_status(&format!(
-                "Serving ({trigger} {STATUS_RELOAD_IGNORED_MARKER} the Admin API owns the configuration since it last changed it)"
-            ));
-            return ControlResponse::Ignored {
-                reason: format!("{reason}; reload through the Admin API or restart the service"),
-            };
-        }
 
         if self.config_path.is_empty() {
             let reason = "startup has no configuration file";
@@ -115,7 +98,7 @@ impl ReloadExecutor {
                 tracing::info!("✅ Step 1/3: Configuration validation successful");
                 tracing::info!("📋 Step 2/3: Preparing configuration update...");
                 tracing::info!("📋 Step 3/3: Publishing prepared configuration...");
-                match self.publisher.publish_config(&new_config, None, None) {
+                match self.publisher.publish_config(&new_config) {
                     Ok(success_count) => {
                         let reload_duration = reload_start.elapsed();
                         let elapsed_ms =
@@ -142,11 +125,7 @@ impl ReloadExecutor {
                     Err(error) => {
                         let reload_duration = reload_start.elapsed();
                         let kind = error.kind;
-                        let (response, status_line) = classify_apply_error_verdict(
-                            error,
-                            trigger,
-                            self.api_changed.load(Ordering::SeqCst),
-                        );
+                        let (response, status_line) = classify_apply_error_verdict(error);
                         match &response {
                             ControlResponse::Ignored { reason } => {
                                 tracing::warn!("🚫 {trigger} reload ignored: {reason}");
@@ -196,22 +175,8 @@ impl ReloadExecutor {
 /// 🧭 Translates a publisher error into both the synchronous control response and
 /// the matching systemd `STATUS=` line so `restart_required` stays intact across
 /// `systemctl reload` + `systemctl show`.
-fn classify_apply_error_verdict(
-    error: ConfigApplyError,
-    trigger: &str,
-    api_changed: bool,
-) -> (ControlResponse, String) {
+fn classify_apply_error_verdict(error: ConfigApplyError) -> (ControlResponse, String) {
     match error.kind {
-        ConfigApplyErrorKind::Unavailable if api_changed => {
-            let status = format!(
-                "Serving ({trigger} {STATUS_RELOAD_IGNORED_MARKER} {})",
-                error.message
-            );
-            let response = ControlResponse::Ignored {
-                reason: error.message,
-            };
-            (response, status)
-        }
         ConfigApplyErrorKind::RestartRequired => {
             let status = format!("{STATUS_RELOAD_REJECTED_RESTART_PREFIX} {}", error.message);
             let response = ControlResponse::Rejected {
@@ -220,9 +185,7 @@ fn classify_apply_error_verdict(
             };
             (response, status)
         }
-        ConfigApplyErrorKind::Invalid
-        | ConfigApplyErrorKind::StaleAuthorization
-        | ConfigApplyErrorKind::Unavailable => {
+        ConfigApplyErrorKind::Invalid | ConfigApplyErrorKind::Unavailable => {
             let status = format!("{STATUS_RELOAD_REJECTED_PREFIX} {}", error.message);
             let response = ControlResponse::Rejected {
                 restart_required: false,
@@ -263,7 +226,6 @@ mod tests {
     use super::*;
     use pingclair_core::config::PingclairConfig;
     use pingclair_proxy::server::ConfigPublisher;
-    use serde_json::Value;
 
     struct StaticErrorPublisher {
         kind: ConfigApplyErrorKind,
@@ -271,12 +233,7 @@ mod tests {
     }
 
     impl ConfigPublisher for StaticErrorPublisher {
-        fn publish_config(
-            &self,
-            _config: &PingclairConfig,
-            _expected_admin_revision: Option<u64>,
-            _document: Option<&Value>,
-        ) -> Result<usize, ConfigApplyError> {
+        fn publish_config(&self, _config: &PingclairConfig) -> Result<usize, ConfigApplyError> {
             Err(ConfigApplyError {
                 kind: self.kind,
                 message: self.message.to_string(),
@@ -288,8 +245,6 @@ mod tests {
     fn classify_apply_error_preserves_restart_required_in_systemd_status() {
         let (restart_resp, restart_status) = classify_apply_error_verdict(
             ConfigApplyError::restart_required("global options changed"),
-            "control socket",
-            false,
         );
         assert_eq!(
             restart_resp,
@@ -305,8 +260,6 @@ mod tests {
 
         let (invalid_resp, invalid_status) = classify_apply_error_verdict(
             ConfigApplyError::invalid("manual certificate cannot be parsed"),
-            "control socket",
-            false,
         );
         assert_eq!(
             invalid_resp,
@@ -321,24 +274,8 @@ mod tests {
         );
         assert!(!invalid_status.starts_with(STATUS_RELOAD_REJECTED_RESTART_PREFIX));
 
-        let (stale_resp, stale_status) = classify_apply_error_verdict(
-            ConfigApplyError::stale_authorization("admin policy rotated"),
-            "control socket",
-            false,
-        );
-        assert_eq!(
-            stale_resp,
-            ControlResponse::Rejected {
-                restart_required: false,
-                message: "admin policy rotated".to_string(),
-            }
-        );
-        assert_eq!(stale_status, "Reload rejected: admin policy rotated");
-
         let (unavail_resp, unavail_status) = classify_apply_error_verdict(
             ConfigApplyError::unavailable("runtime publisher missing"),
-            "control socket",
-            false,
         );
         assert_eq!(
             unavail_resp,
@@ -348,19 +285,6 @@ mod tests {
             }
         );
         assert_eq!(unavail_status, "Reload rejected: runtime publisher missing");
-
-        let (ignored_resp, ignored_status) = classify_apply_error_verdict(
-            ConfigApplyError::unavailable("Admin API owns configuration"),
-            "SIGUSR1",
-            true,
-        );
-        assert_eq!(
-            ignored_resp,
-            ControlResponse::Ignored {
-                reason: "Admin API owns configuration".to_string(),
-            }
-        );
-        assert!(ignored_status.contains(STATUS_RELOAD_IGNORED_MARKER));
     }
 
     #[tokio::test]
@@ -380,7 +304,6 @@ mod tests {
                 kind: ConfigApplyErrorKind::Invalid,
                 message: "cannot read manual certificate",
             }),
-            Arc::new(AtomicBool::new(false)),
         );
 
         let verdict = executor.reload_from_disk("control socket").await;

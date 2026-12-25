@@ -99,9 +99,9 @@ fn block_to_directive(block: ServerBlock) -> Result<Directive, ParseError> {
 ///
 /// Building the tree recurses, so a file nested deeply enough exhausts the
 /// stack — and a stack overflow is not a caught error here: the release profile
-/// aborts, taking the process with it, and the admin API is a way to reach this
-/// code with attacker-supplied text. This crate has already shipped one
-/// remotely triggerable overflow of exactly this shape.
+/// aborts, taking the process with it, and configuration text can reach this
+/// code. This crate has already shipped one remotely triggerable overflow of
+/// exactly this shape.
 ///
 /// 📌 The limit is a *separate* guard from the import-cycle detection, which
 /// catches a name that comes back round and cannot see nesting at all. Two

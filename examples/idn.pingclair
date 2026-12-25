@@ -4,9 +4,6 @@
 # to canonical lowercase ASCII A-labels (`xn--...`), so routing, certificates, CORS,
 # referer access rules, and upstreams all match incoming punycode traffic.
 {
-	admin 127.0.0.1:2019 {
-		origins https://例子.测试
-	}
 }
 
 https://例子.测试:8443, https://*.例え.テスト:8443 {

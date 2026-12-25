@@ -5,8 +5,8 @@
 //!
 //! Exercises the real compiled binary over Unix domain sockets and a temporary
 //! `NOTIFY_SOCKET` datagram endpoint so compatible reloads, rejected global or
-//! listener-topology edits, malformed configs, Admin API ownership, and clean
-//! shutdown socket removal are all proven without systemd installed locally.
+//! listener-topology edits, malformed configs, and clean shutdown socket
+//! removal are all proven without systemd installed locally.
 
 #![cfg(unix)]
 
@@ -19,7 +19,6 @@ struct ControlledServer {
     process: Child,
     watchdog: Option<Child>,
     listen_address: SocketAddr,
-    admin_address: Option<SocketAddr>,
     readiness_path: String,
     readiness_token: String,
     config_path: PathBuf,
@@ -49,9 +48,6 @@ impl ControlledServer {
 
             let mut reservations = Vec::new();
             let listen_address = reserve_loopback_listener(&mut reservations);
-            let admin_address = config_template
-                .contains("__PINGCLAIR_TEST_ADMIN_LISTEN__")
-                .then(|| reserve_loopback_listener(&mut reservations));
             let tls_address = config_template
                 .contains("__PINGCLAIR_TEST_TLS_PORT__")
                 .then(|| reserve_loopback_listener(&mut reservations));
@@ -62,12 +58,6 @@ impl ControlledServer {
 
             let config = config_template
                 .replace("__PINGCLAIR_TEST_LISTEN__", &listen_address.to_string())
-                .replace(
-                    "__PINGCLAIR_TEST_ADMIN_LISTEN__",
-                    &admin_address
-                        .map(|addr| addr.to_string())
-                        .unwrap_or_else(|| "127.0.0.1:2019".to_string()),
-                )
                 .replace(
                     "__PINGCLAIR_TEST_TLS_PORT__",
                     &tls_address
@@ -126,7 +116,6 @@ impl ControlledServer {
                 process,
                 watchdog,
                 listen_address,
-                admin_address,
                 readiness_path,
                 readiness_token,
                 config_path,
@@ -422,122 +411,6 @@ async fn test_control_socket_reload_reports_outcome_and_updates_systemd_status()
         !server.control_socket_path.exists(),
         "graceful shutdown must remove control socket {}",
         server.control_socket_path.display()
-    );
-}
-
-/// 📁 `$RUNTIME_DIRECTORY/control.sock` is discovered automatically without
-/// `--socket`, and Admin API ownership refuses subsequent disk reloads non-zero.
-#[tokio::test]
-async fn test_control_socket_uses_runtime_directory_and_respects_admin_ownership() {
-    let fixture = r#"
-        {
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
-        }
-
-        http://__PINGCLAIR_TEST_LISTEN__ {
-            @readiness path __PINGCLAIR_TEST_READINESS_PATH__
-            respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-            respond "runtime-before"
-        }
-    "#;
-    let server = ControlledServer::start(fixture, true).await;
-    let client = no_proxy_client();
-
-    let updated = std::fs::read_to_string(&server.config_path)
-        .unwrap()
-        .replace("runtime-before", "runtime-reloaded");
-    std::fs::write(&server.config_path, updated).unwrap();
-
-    // 📁 Resolve via `RUNTIME_DIRECTORY` with no `--socket` flag (systemd behavior).
-    let ok_out = run_apply_reload(None, Some(server._temp_dir.path()));
-    assert!(
-        ok_out.status.success(),
-        "apply-reload via RUNTIME_DIRECTORY must succeed: {}",
-        String::from_utf8_lossy(&ok_out.stderr)
-    );
-    assert_eq!(
-        client
-            .get(server.url("/"))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "runtime-reloaded"
-    );
-
-    // 🔧 Admin API takes ownership via `/load`.
-    let admin_addr = server.admin_address.expect("admin address");
-    let mut doc: serde_json::Value = client
-        .get(format!("http://{admin_addr}/config/"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let json_text = serde_json::to_string(&doc)
-        .unwrap()
-        .replace("runtime-reloaded", "admin-owned");
-    doc = serde_json::from_str(&json_text).unwrap();
-
-    let load_resp = client
-        .post(format!("http://{admin_addr}/load"))
-        .json(&doc)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(load_resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        client
-            .get(server.url("/"))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "admin-owned"
-    );
-
-    // 🚫 Disk reload must report ignored and exit non-zero instead of succeeding silently.
-    std::fs::write(
-        &server.config_path,
-        std::fs::read_to_string(&server.config_path)
-            .unwrap()
-            .replace("runtime-reloaded", "disk-should-not-win"),
-    )
-    .unwrap();
-    let ignored_out = run_apply_reload(None, Some(server._temp_dir.path()));
-    let ignored_stderr = String::from_utf8_lossy(&ignored_out.stderr);
-    assert!(
-        !ignored_out.status.success(),
-        "ignored reload must exit non-zero"
-    );
-    assert!(
-        ignored_stderr.contains("ignored") && ignored_stderr.contains("Admin API"),
-        "{ignored_stderr}"
-    );
-    assert_eq!(
-        client
-            .get(server.url("/"))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "admin-owned"
-    );
-
-    // 🚫 Calling apply-reload on a missing socket fails closed.
-    let missing_out = run_apply_reload(Some(&server._temp_dir.path().join("absent.sock")), None);
-    assert!(!missing_out.status.success());
-    assert!(
-        String::from_utf8_lossy(&missing_out.stderr).contains("Cannot reach"),
-        "{}",
-        String::from_utf8_lossy(&missing_out.stderr)
     );
 }
 

@@ -80,7 +80,6 @@ https://example.com {
       "error_pages": {}
     }
   ],
-  "admin": null,
   "global": {
     "email": null,
     "http_port": 80,

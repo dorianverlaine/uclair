@@ -3,35 +3,26 @@
 
 //! 🔐 Prepared listener policy and the runtime configuration publisher.
 //!
-//! Startup, Admin `/load`, and signal reload used to derive different pieces
+//! Startup and signal/control-socket reload used to derive different pieces
 //! of listener policy. That made a successful reload weaker than startup: the
-//! route changed while client authentication, resumption, or Admin access
-//! stayed behind. This module owns the common preparation step and the only
-//! post-start publication path.
+//! route changed while client authentication or resumption stayed behind. This
+//! module owns the common preparation step and the only post-start publication
+//! path.
 //!
-//! 🏗️ An admin-only process can publish its first plaintext listener generation.
-//! Later topology changes and first TLS listeners remain restart-required:
-//! Pingora cannot add services to its running server, and a separate TCP-only
-//! service must never pretend to provide the startup TLS safeguards.
-//! Encrypted topology changes need every transport prepared and rolled back
-//! together before this restriction can be lifted.
-
-#[cfg(unix)]
-mod bootstrap;
-#[cfg(unix)]
-pub(crate) use bootstrap::BootstrapRuntime;
+//! 🏗️ Listener topology changes remain restart-required: Pingora cannot add
+//! services to its running server, and a separate TCP-only service must never
+//! pretend to provide the startup TLS safeguards. Encrypted topology changes
+//! need every transport prepared and rolled back together before this
+//! restriction can be lifted.
 
 use crate::listen::{bind_and_fold_listeners, normalize_listen_addr, servers_by_bind_address};
 use parking_lot::{Mutex, RwLock};
-use pingclair_api::{AdminPolicy, PreparedAdminPolicy};
 use pingclair_core::config::{DnsChallengeConfig, PingclairConfig, ResourceLimitsConfig};
 use pingclair_proxy::client_auth::{ClientAuthTable, CompiledClientAuth, PublishedListenerPolicy};
 use pingclair_proxy::server::{ConfigApplyError, ConfigPublisher, PingclairProxy};
 use pingclair_tls::manager::{PreparedManualCerts, TlsManager};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 🧱 Listener limits captured by Pingora or the H3 transport at construction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,26 +207,18 @@ struct ActiveRuntimeConfig {
 pub(crate) struct RuntimeListeners {
     pub(crate) port_proxies: Arc<RwLock<HashMap<String, PingclairProxy>>>,
     pub(crate) tls_manager: Arc<TlsManager>,
-    pub(crate) admin_policy: Arc<AdminPolicy>,
     pub(crate) listener_policies: RwLock<HashMap<String, Arc<PublishedListenerPolicy>>>,
     pub(crate) automatic_http_available: bool,
-    pub(crate) api_changed: Arc<AtomicBool>,
-    #[cfg(unix)]
-    bootstrap: BootstrapRuntime,
     current: RwLock<ActiveRuntimeConfig>,
     publication: Mutex<()>,
 }
 
 /// 🧩 Shared runtime handles captured by the configuration publisher.
 pub(crate) struct RuntimePublisherInputs {
-    #[cfg(unix)]
-    pub(crate) bootstrap: BootstrapRuntime,
     pub(crate) port_proxies: Arc<RwLock<HashMap<String, PingclairProxy>>>,
     pub(crate) tls_manager: Arc<TlsManager>,
-    pub(crate) admin_policy: Arc<AdminPolicy>,
     pub(crate) listener_policies: HashMap<String, Arc<PublishedListenerPolicy>>,
     pub(crate) automatic_http_available: bool,
-    pub(crate) api_changed: Arc<AtomicBool>,
 }
 
 impl RuntimeListeners {
@@ -248,34 +231,14 @@ impl RuntimeListeners {
         Self {
             port_proxies: inputs.port_proxies,
             tls_manager: inputs.tls_manager,
-            admin_policy: inputs.admin_policy,
             listener_policies: RwLock::new(inputs.listener_policies),
-            #[cfg(unix)]
-            bootstrap: inputs.bootstrap,
             automatic_http_available: inputs.automatic_http_available,
-            api_changed: inputs.api_changed,
             current: RwLock::new(ActiveRuntimeConfig {
                 config,
                 listeners: prepared,
             }),
             publication: Mutex::new(()),
         }
-    }
-
-    fn prepare_admin(
-        &self,
-        config: &PingclairConfig,
-        expected_admin_revision: Option<u64>,
-        document: Value,
-    ) -> Result<PreparedAdminPolicy, ConfigApplyError> {
-        if let Some(expected) = expected_admin_revision
-            && self.admin_policy.revision() != expected
-        {
-            return Err(ConfigApplyError::stale_authorization(
-                "the Admin access policy changed; authenticate again before retrying",
-            ));
-        }
-        self.admin_policy.prepare(config.admin.as_ref(), document)
     }
 
     fn ensure_hot_compatible(
@@ -293,18 +256,7 @@ impl RuntimeListeners {
         let current_addresses: HashSet<&str> =
             current.listeners.keys().map(String::as_str).collect();
         let next_addresses: HashSet<&str> = next.keys().map(String::as_str).collect();
-        let bootstrap = current.listeners.is_empty()
-            && current.config.servers.is_empty()
-            && !next.is_empty()
-            && cfg!(unix)
-            && next
-                .values()
-                .all(|policy| !policy.is_https && !policy.proxy_protocol)
-            && next_config
-                .servers
-                .iter()
-                .all(|server| server.tls.is_none());
-        if current_addresses != next_addresses && !bootstrap {
+        if current_addresses != next_addresses {
             let added: Vec<&str> = next_addresses
                 .difference(&current_addresses)
                 .copied()
@@ -400,33 +352,15 @@ impl RuntimeListeners {
 }
 
 impl ConfigPublisher for RuntimeListeners {
-    fn publish_config(
-        &self,
-        config: &PingclairConfig,
-        expected_admin_revision: Option<u64>,
-        document: Option<&Value>,
-    ) -> Result<usize, ConfigApplyError> {
+    fn publish_config(&self, config: &PingclairConfig) -> Result<usize, ConfigApplyError> {
         let _publication = self.publication.lock();
-        if expected_admin_revision.is_none() && self.api_changed.load(Ordering::SeqCst) {
-            return Err(ConfigApplyError::unavailable(
-                "SIGUSR1 reload is disabled because the Admin API changed the active configuration",
-            ));
-        }
         pingclair_config::compiler::validate_config(config)
             .map_err(|error| ConfigApplyError::invalid(error.to_string()))?;
         crate::certs::validate_tls_certificate_sources(config)
             .map_err(|error| ConfigApplyError::invalid(error.to_string()))?;
 
-        let prepared_document = match document {
-            Some(document) => document.clone(),
-            None => serde_json::to_value(config)
-                .map_err(|error| ConfigApplyError::invalid(error.to_string()))?,
-        };
-        let prepared_admin =
-            self.prepare_admin(config, expected_admin_revision, prepared_document)?;
-        // 🔌 The Admin document keeps the addresses the operator wrote; every
-        // listener derivation from here on sees one address per port, exactly
-        // as startup did (#246).
+        // 🔌 Every listener derivation sees one address per port, exactly as
+        // startup did (#246).
         let folded = bind_and_fold_listeners(config, self.automatic_http_available)
             .map_err(|conflict| ConfigApplyError::invalid(conflict.to_string()))?;
         let config: &PingclairConfig = &folded;
@@ -434,26 +368,16 @@ impl ConfigPublisher for RuntimeListeners {
         let current = self.current.read();
         self.ensure_hot_compatible(&current, config, &next)?;
         let prepared_manual_certs = self.prepare_manual_certs(config)?;
-        // 🪵 Sites resolve named channels while building their states, including
-        // the first listeners loaded through Admin. Register destinations before
-        // either path builds routes so this generation can actually write to them.
+        // 🪵 Sites resolve named channels while building their states. Register
+        // destinations before this generation builds routes so it can actually
+        // write to them.
         pingclair_runtime::access_log::register_channels(&config.logging.channels);
-        #[cfg(unix)]
-        let bootstrap_listeners = if current.listeners.is_empty() && !next.is_empty() {
-            self.bootstrap.prepare(config, &next, &self.tls_manager)?
-        } else {
-            Vec::new()
-        };
 
         let mut live_upstreams: HashSet<String> = HashSet::new();
         let targets = {
             let proxies = self.port_proxies.read();
             let mut targets = Vec::with_capacity(next.len());
             for (address, policy) in &next {
-                #[cfg(unix)]
-                if !bootstrap_listeners.is_empty() {
-                    continue;
-                }
                 let Some(proxy) = proxies.get(address).cloned() else {
                     return Err(ConfigApplyError {
                         kind: pingclair_proxy::server::ConfigApplyErrorKind::Unavailable,
@@ -498,16 +422,6 @@ impl ConfigPublisher for RuntimeListeners {
             self.listener_policies.read()[&address].publish(client_auth, routes);
             tracing::info!(listener = %address, "♻️ Published listener configuration");
         }
-        #[cfg(unix)]
-        for listener in bootstrap_listeners {
-            self.port_proxies
-                .write()
-                .insert(listener.address.clone(), listener.proxy.clone());
-            self.listener_policies
-                .write()
-                .insert(listener.address.clone(), listener.policy.clone());
-            self.bootstrap.start(listener);
-        }
         // 🔁 A reload that adds or removes `metrics` takes effect here, not at
         // the next restart.
         pingclair_proxy::metrics::configure(config.global.metrics);
@@ -533,23 +447,13 @@ impl ConfigPublisher for RuntimeListeners {
             config: config.clone(),
             listeners: next,
         };
-        self.admin_policy.publish(prepared_admin);
 
         // 🔀 A reload can move the process log or take it off a file, and
         // Caddy re-provisions its loggers on reload for the same reason: a
         // configuration that could not undo a `log { output file … }` would
         // leave the file growing for a listener set that no longer mentions it.
         //
-        // 🪵 Opening log files is separate from publishing the Admin generation.
         crate::logging::apply_process_log_for_config(config);
-
-        // 🚫 Claim the Admin-owned generation before releasing the same
-        // publication mutex that a signal reload must acquire. Setting this in
-        // the HTTP handler after return left a window where SIGUSR1 could queue
-        // and overwrite a successful API key rotation.
-        if expected_admin_revision.is_some() {
-            self.api_changed.store(true, Ordering::SeqCst);
-        }
 
         Ok(self.listener_policies.read().len())
     }

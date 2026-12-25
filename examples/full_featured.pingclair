@@ -25,11 +25,7 @@
 	# 🔒 Automatic HTTPS: on | off | disable_redirects | ignore_loaded_certs.
 	auto_https off
 
-	# 🛠️ Admin API on 127.0.0.1:2019 protected by a Bearer token.
-	# Without a token, only loopback connections are admitted.
-	admin 127.0.0.1:2019 your-secret-key-here
-
-	# 📊 Collect Prometheus metrics, served at the Admin API `/metrics` endpoint.
+	# 📊 Collect Prometheus metrics; expose them with a `metrics /metrics` route.
 	metrics
 
 	# 🛡️ Only proxies you operate may supply forwarded client-identity headers.

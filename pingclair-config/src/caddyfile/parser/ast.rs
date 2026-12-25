@@ -74,17 +74,15 @@ pub struct GlobalBlock {
     /// 🚫 Whether an otherwise empty document is a deliberate choice rather
     /// than a configuration that failed to say what to serve.
     ///
-    /// A Pingclairfile with no site and no enabled Admin API is refused by
-    /// `validate` and `run`; this global flag is the
-    /// explicit opt-in for a process that is meant to sit idle.
+    /// A Pingclairfile with no site is refused by `validate` and `run`; this
+    /// global flag is the explicit opt-in for a process that is meant to sit idle.
     pub allow_empty: bool,
-    pub admin: Option<AdminDirective>,
     /// 🔐 Caddy's global `local_certs` toggle: default automation uses the
     /// built-in local authority instead of public ACME.
     pub local_certs: bool,
-    /// 💾 Caddy's `persist_config off` toggle. Pingclair never persists the
-    /// admin config, so the only accepted spelling is the one that matches
-    /// the behaviour we already have.
+    /// 💾 Caddy's `persist_config off` toggle. Petitclair never persists its
+    /// configuration, so the only accepted spelling matches the behaviour it
+    /// already has.
     pub persist_config_off: bool,
     /// 🛡️ Proxy IP or CIDR ranges allowed to supply client identity headers.
     pub trusted_proxies: Vec<String>,
@@ -153,7 +151,7 @@ pub struct GlobalBlock {
 /// 🧭 What an addressed `servers <address> { … }` block asked of one listener.
 ///
 /// 📌 Only the options that genuinely belong to a single socket are here. An
-/// option that is process-wide by nature — `admin`, `email`, `pki` — has no
+/// option that is process-wide by nature — `email`, `pki` — has no
 /// meaning for one listener, and `expand_servers_block` refuses it there rather
 /// than applying it to all of them.
 #[derive(Debug, Clone, Default)]
@@ -168,25 +166,6 @@ pub struct ListenerOptions {
     pub trusted_proxy_sources: Option<Vec<pingclair_core::config::TrustedProxySource>>,
     /// 🛡️ Headers this listener reads the client address from.
     pub client_ip_headers: Option<Vec<String>>,
-}
-
-/// Admin API configuration (from the global `admin` directive)
-#[derive(Debug, Clone)]
-pub struct AdminDirective {
-    /// Listen address (e.g. "127.0.0.1:2019")
-    pub listen: String,
-
-    /// Enable the admin API (`admin off` disables it)
-    pub enabled: bool,
-
-    /// Bearer token required for admin API requests
-    pub api_key: Option<String>,
-
-    /// 🌐 Origins allowed to reach the admin API.
-    pub origins: Vec<String>,
-
-    /// 🛡️ Enforce the origin check even for loopback callers.
-    pub enforce_origin: bool,
 }
 
 /// Auto-HTTPS modes

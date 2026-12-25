@@ -6,29 +6,15 @@
 use super::{Duration, TestServer, no_proxy_client};
 use std::process::Command;
 
-enum ReloadMethod {
-    Admin,
-    #[cfg(unix)]
-    Signal,
-}
-
-#[tokio::test]
-async fn admin_reload_attaches_new_log_channels() {
-    check_reload_channels(ReloadMethod::Admin).await;
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn signal_reload_attaches_new_log_channels() {
-    check_reload_channels(ReloadMethod::Signal).await;
+    check_reload_channels().await;
 }
 
-async fn check_reload_channels(method: ReloadMethod) {
+async fn check_reload_channels() {
     let mut server = TestServer::new_pingclairfile(
         r#"
-        {
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
-        }
         http://__PINGCLAIR_TEST_LISTEN__ {
             @readiness path __PINGCLAIR_TEST_READINESS_PATH__
             respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
@@ -52,7 +38,6 @@ async fn check_reload_channels(method: ReloadMethod) {
             format!(
                 r#"
                 {{
-                    admin {admin}
                     log access{generation} {{
                         output file {log_path}
                         format json
@@ -63,25 +48,15 @@ async fn check_reload_channels(method: ReloadMethod) {
                     respond "{marker}"
                 }}
                 "#,
-                admin = server.admin_address.unwrap(),
                 log_path = log_path.display(),
                 address = server.address(0),
             ),
         )
         .unwrap();
-        let status = match method {
-            ReloadMethod::Admin => Command::new(env!("CARGO_BIN_EXE_pingclair"))
-                .args(["reload", "--config"])
-                .arg(&config_path)
-                .args(["--address", &server.admin_address.unwrap().to_string()])
-                .status()
-                .unwrap(),
-            #[cfg(unix)]
-            ReloadMethod::Signal => Command::new("kill")
-                .args(["-USR1", &server.process.id().to_string()])
-                .status()
-                .unwrap(),
-        };
+        let status = Command::new("kill")
+            .args(["-USR1", &server.process.id().to_string()])
+            .status()
+            .unwrap();
         assert!(status.success(), "reload command failed");
 
         // ⏳ Observe the new route before sending the request whose log is asserted.

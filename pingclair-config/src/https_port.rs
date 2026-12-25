@@ -15,16 +15,16 @@
 //! the HTTPS port, and a JSON document whose `plaintext_listen` named it.
 //! `validate` passed them all.
 //!
-//! The check runs in [`crate::compiler::validate_config`], so a Pingclairfile,
-//! a JSON file and an Admin `/load` body are all refused by the same rule. It judges each socket with
+//! The check runs in [`crate::compiler::validate_config`], so a Pingclairfile
+//! and a JSON file are both refused by the same rule. It judges each socket with
 //! [`ServerConfig::requires_tls_on`] — the rule the runtime uses to install its
 //! acceptor — so "refused here" and "would have been plaintext there" are the
 //! same set.
 //!
 //! 📴 One exception, matching the reference: under `auto_https off` the
 //! operator has turned automatic HTTPS off on purpose, and a site with no TLS
-//! policy serves plaintext wherever it listens. The plaintext Admin API and an
-//! `http_port` on the HTTPS port stay refused even then.
+//! policy serves plaintext wherever it listens. An `http_port` on the HTTPS
+//! port stays refused even then.
 //!
 //! 📌 Load path only. Nothing here runs per request.
 
@@ -57,7 +57,7 @@ pub(crate) fn refuse_plaintext_on_https_port(config: &PingclairConfig) -> Compil
     // listens, the HTTPS port included — the reference behaves the same way.
     // Every other route to plaintext there is still refused below.
     if config.global.auto_https == AutoHttpsMode::Off {
-        return refuse_admin_on_https_port(config, is_https_port);
+        return Ok(());
     }
 
     for server in &config.servers {
@@ -74,27 +74,6 @@ pub(crate) fn refuse_plaintext_on_https_port(config: &PingclairConfig) -> Compil
         }
     }
 
-    refuse_admin_on_https_port(config, is_https_port)
-}
-
-/// 🛠️ The Admin API speaks plaintext HTTP only, so the HTTPS port is not a
-/// place it can listen either, whatever `auto_https` says.
-fn refuse_admin_on_https_port(
-    config: &PingclairConfig,
-    is_https_port: impl Fn(u16) -> bool,
-) -> CompileResult<()> {
-    if let Some(admin) = &config.admin
-        && admin.enabled
-        && listen_port(&normalize_listen_addr(&admin.listen)).is_some_and(is_https_port)
-    {
-        return Err(CompileError::InvalidServer {
-            message: format!(
-                "the Admin API listens on `{}`, the HTTPS port, and the Admin API is plaintext \
-                 HTTP. Move it to another port",
-                admin.listen
-            ),
-        });
-    }
     Ok(())
 }
 
@@ -187,13 +166,6 @@ mod tests {
             crate::compile("{\n    auto_https off\n}\nexample.test:443 {\n    respond \"x\"\n}\n")
                 .expect("a named site keeps its TLS policy");
         assert!(named.servers[0].requires_tls_on("[::]:443", 80, 443));
-    }
-
-    /// 🛠️ The plaintext Admin API cannot take the HTTPS port.
-    #[test]
-    fn the_admin_api_on_the_https_port_is_refused() {
-        let message = refusal("{\n    admin :443\n}\nexample.test {\n    respond \"x\"\n}\n");
-        assert!(message.contains("Admin API"), "{message}");
     }
 
     /// 👍 TLS on the HTTPS port and plaintext elsewhere still load.

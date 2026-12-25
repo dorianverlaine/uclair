@@ -586,24 +586,6 @@ pub static CIRCUIT_STATE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
     .expect("metric can be created")
 });
 
-/// 🧑‍💻 Admin API request counter, labelled by endpoint class and status.
-///
-/// 🛡️ `endpoint` is a class name, not a path, and the label is spelled
-/// `endpoint` to say so. It used to be `path` carrying the raw request target,
-/// which let anyone who could reach the Admin listener — authenticated or not —
-/// mint one permanent series per path they invented. The classifier lives beside
-/// the Admin router in `pingclair-api`, because it has to agree with it.
-pub static ADMIN_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "caddy_admin_http_requests_total",
-            "Requests made to the admin API endpoints",
-        ),
-        &["method", "endpoint", "status"],
-    )
-    .expect("metric can be created")
-});
-
 /// 🩺 Reverse-proxy upstream healthiness (1 = healthy, 0 = down).
 pub static UPSTREAM_HEALTHY: LazyLock<IntGaugeVec> = LazyLock::new(|| {
     IntGaugeVec::new(
@@ -709,7 +691,6 @@ pub fn init() {
         let _ = REGISTRY.register(Box::new(UPSTREAM_IN_FLIGHT.clone()));
         let _ = REGISTRY.register(Box::new(CIRCUIT_TRANSITIONS_TOTAL.clone()));
         let _ = REGISTRY.register(Box::new(CIRCUIT_STATE.clone()));
-        let _ = REGISTRY.register(Box::new(ADMIN_REQUESTS_TOTAL.clone()));
         let _ = REGISTRY.register(Box::new(UPSTREAM_HEALTHY.clone()));
         // 🧑‍💻 Process metrics (RSS, CPU time) come from a hand-rolled collector
         // built on getrusage, which exists on both Linux and macOS — so the local

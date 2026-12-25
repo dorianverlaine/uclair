@@ -5,7 +5,7 @@
 //!
 //! Neither is a constant, and that is the whole reason they live together: one
 //! is the configuration the operator meant when they typed no path at all, the
-//! other is where certificates and the autosaved document survive a restart.
+//! other is where certificates survive a restart.
 //! Both are answered by convention rather than by configuration, so both are
 //! places a wrong guess is silent — a config that "worked" because it found a
 //! different file, or a certificate store that starts empty on every boot.
@@ -69,8 +69,7 @@ pub(crate) fn tls_store_dir_with(configured: Option<&str>) -> std::path::PathBuf
 
 /// 🔐 Resolves the persistent TLS/config store directory.
 ///
-/// The Admin API autosaves the active document under this directory so
-/// `--resume` can restore an API-driven configuration after a restart.
+/// The store directory holds certificates and other persistent state.
 pub(crate) fn tls_store_dir() -> std::path::PathBuf {
     if let Ok(path) = std::env::var("PINGCLAIR_TLS_STORE") {
         return std::path::PathBuf::from(path);

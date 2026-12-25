@@ -202,77 +202,17 @@ pub(super) fn adapt_global(d: Directive) -> Result<GlobalBlock, AdapterError> {
                     global.grace_period_secs = Some(parse_required_duration(&sub)?.div_ceil(1000));
                 }
                 "admin" => {
-                    // 🌐 `admin <addr> { origins …; enforce_origin }`. The
-                    // block used to compile with its contents silently dropped,
-                    // leaving the endpoint without the origin checks the
-                    // operator had written down — then it was made a hard
-                    // rejection, and now it is implemented.
-                    let mut origins = Vec::new();
-                    let mut enforce_origin = false;
-                    if let Some(block) = sub.block.clone() {
-                        for entry in block.directives {
-                            match entry.name.as_str() {
-                                "origins" => {
-                                    if entry.args.is_empty() {
-                                        return Err(AdapterError::InvalidArgument(
-                                            "admin origins".into(),
-                                            "list at least one allowed origin".into(),
-                                        ));
-                                    }
-                                    origins.extend(entry.args.iter().cloned());
-                                }
-                                "enforce_origin" => {
-                                    if !entry.args.is_empty() {
-                                        return Err(AdapterError::ArgumentCount(
-                                            "enforce_origin".into(),
-                                            0,
-                                            entry.args.len(),
-                                        ));
-                                    }
-                                    enforce_origin = true;
-                                }
-                                other => {
-                                    return Err(AdapterError::UnknownDirective(format!(
-                                        "admin: {other}"
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    match sub.args.first() {
-                        // `admin off` explicitly disables the admin API
-                        Some(arg) if arg == "off" => {
-                            global.admin = Some(AdminDirective {
-                                listen: String::new(),
-                                enabled: false,
-                                api_key: None,
-                                origins: Vec::new(),
-                                enforce_origin: false,
-                            });
-                        }
-                        // `admin <listen> [api_key]` — the optional second
-                        // argument is the Bearer token for the admin API.
-                        Some(arg) => {
-                            global.admin = Some(AdminDirective {
-                                listen: arg.clone(),
-                                enabled: true,
-                                api_key: sub.args.get(1).cloned(),
-                                origins,
-                                enforce_origin,
-                            });
-                        }
-                        // 🌐 No address means the default admin endpoint,
-                        // exactly as upstream parses it — `admin { origins
-                        // … }` must not demand an address Caddy does not.
-                        None => {
-                            global.admin = Some(AdminDirective {
-                                listen: "127.0.0.1:2019".into(),
-                                enabled: true,
-                                api_key: None,
-                                origins,
-                                enforce_origin,
-                            });
-                        }
+                    // 🚫 Petitclair does not include Caddy's Admin API. Keep
+                    // Caddy's explicit `admin off` spelling compiling for
+                    // existing configs, but refuse any request to run or
+                    // configure an endpoint that is not in this build.
+                    if sub.args.len() != 1 || sub.args[0] != "off" || sub.block.is_some() {
+                        return Err(AdapterError::InvalidArgument(
+                            "admin".into(),
+                            "the Admin API is not part of Petitclair; only `admin off` is \
+                             accepted"
+                                .into(),
+                        ));
                     }
                 }
                 "local_certs" => {
@@ -1471,41 +1411,29 @@ pub(super) fn parse_preferred_chains(
 }
 
 #[cfg(test)]
-mod admin_origin_tests {
+mod admin_option_tests {
     use crate::compile;
 
-    /// 🌐 The block that used to be refused now configures the endpoint.
+    /// 🚫 Only the explicit `admin off` spelling survives; every request to
+    /// run or configure an endpoint is refused by the removed feature's name.
     #[test]
-    fn origins_and_enforce_origin_reach_the_config() {
-        let config = compile(
-            "{\n    admin :2019 {\n        origins http://admin.example.com\n        enforce_origin\n    }\n}\n\
+    fn admin_off_is_accepted_but_an_endpoint_is_refused() {
+        compile("{\n    admin off\n}\nhttp://:8080 {\n    respond \"ok\"\n}\n")
+            .expect("Caddy's admin off remains a compatible no-op");
+
+        for source in [
+            "{\n    admin\n}\nhttp://:8080 {\n    respond \"ok\"\n}\n",
+            "{\n    admin :2019\n}\nhttp://:8080 {\n    respond \"ok\"\n}\n",
+            "{\n    admin :2019 {\n        origins http://admin.example.com\n    }\n}\n\
              http://:8080 {\n    respond \"ok\"\n}\n",
-        )
-        .expect("the admin block compiles");
-        let admin = config.admin.expect("admin configured");
-        assert_eq!(admin.origins, vec!["http://admin.example.com".to_string()]);
-        assert!(admin.enforce_origin);
-    }
-
-    /// 🎯 An admin directive with no block keeps working and enforces nothing,
-    /// so adding the feature did not tighten anyone's existing config.
-    #[test]
-    fn a_bare_admin_directive_enforces_nothing() {
-        let config = compile("{\n    admin :2019\n}\nhttp://:8080 {\n    respond \"ok\"\n}\n")
-            .expect("compiles");
-        let admin = config.admin.expect("admin configured");
-        assert!(admin.origins.is_empty());
-        assert!(!admin.enforce_origin);
-    }
-
-    /// 🚫 `origins` with nothing after it is a mistake — it reads as "allow
-    /// these" while allowing none, which would silently lock the operator out.
-    #[test]
-    fn empty_origins_is_rejected() {
-        let error = compile(
-            "{\n    admin :2019 {\n        origins\n    }\n}\nhttp://:8080 {\n    respond \"ok\"\n}\n",
-        )
-        .expect_err("an empty allow list must not compile");
-        assert!(error.to_string().contains("origin"));
+            "{\n    admin off {\n        origins http://admin.example.com\n    }\n}\n\
+             http://:8080 {\n    respond \"ok\"\n}\n",
+        ] {
+            let error = compile(source).expect_err("an Admin API directive must be refused");
+            assert!(
+                error.to_string().contains("Admin API"),
+                "the message must name the removed feature: {error}"
+            );
+        }
     }
 }

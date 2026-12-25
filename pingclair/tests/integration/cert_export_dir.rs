@@ -5,7 +5,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{TestServer, admin_test_pingclairfile, no_proxy_client};
+use super::TestServer;
 
 /// 🧪 Builds a valid 90-day self-signed leaf certificate matching `domain`.
 fn build_leaf(domain: &str) -> (String, String, i64) {
@@ -189,72 +189,4 @@ async fn cert_export_dir_publishes_usable_pem_pairs_for_downstream_tls() {
 
     downstream.stop();
     exporter.stop();
-}
-
-/// 🚫 With `cert_export_dir` unset no extra PEM pairs appear, and Admin `POST /load`
-/// rejects invalid values (`400`) and runtime changes (`409 restart_required`).
-#[tokio::test]
-async fn cert_export_dir_defaults_off_and_admin_load_validates_and_requires_restart() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_export", "ok"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-
-    let tls_dir = server._temp_dir.path().join("tls");
-    let entries: Vec<_> = if tls_dir.exists() {
-        std::fs::read_dir(&tls_dir)
-            .expect("read harness tls dir")
-            .flatten()
-            .map(|entry| entry.file_name())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    assert!(
-        entries.is_empty(),
-        "default server without TLS or cert_export_dir must not create files inside the store: {entries:?}"
-    );
-
-    let client = no_proxy_client();
-    let admin_listen = server.admin_address.unwrap().to_string();
-
-    let empty_export = serde_json::json!({
-        "global": { "cert_export_dir": "   " },
-        "admin": { "enabled": true, "listen": admin_listen },
-        "servers": [{
-            "listen": [server.address(0).to_string()],
-            "routes": [{ "path": "/*", "handler": { "type": "respond", "status": 200, "body": "ok" } }]
-        }]
-    });
-    let invalid_resp = client
-        .post(server.admin_url("/load"))
-        .json(&empty_export)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(invalid_resp.status(), reqwest::StatusCode::BAD_REQUEST);
-
-    let target_dir = server._temp_dir.path().join("new-export");
-    let changed_export = serde_json::json!({
-        "global": { "cert_export_dir": target_dir.to_string_lossy() },
-        "admin": { "enabled": true, "listen": admin_listen },
-        "servers": [{
-            "listen": [server.address(0).to_string()],
-            "routes": [{ "path": "/*", "handler": { "type": "respond", "status": 200, "body": "ok" } }]
-        }]
-    });
-    let restart_resp = client
-        .post(server.admin_url("/load"))
-        .json(&changed_export)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(restart_resp.status(), reqwest::StatusCode::CONFLICT);
-    let refusal = restart_resp.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-    assert!(
-        !target_dir.exists(),
-        "rejected Admin /load must not create cert_export_dir"
-    );
-
-    server.stop();
 }
