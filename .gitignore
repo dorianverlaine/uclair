@@ -102,3 +102,6 @@ vendor/*
 # without that context reads them as examples. The findings land in
 # CHANGELOG.md and docs/STATUS.md instead.
 verification/
+
+# Agent worktrees are scratch copies, not repository content.
+.worktrees/
