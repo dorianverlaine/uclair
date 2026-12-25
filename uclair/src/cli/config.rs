@@ -35,9 +35,13 @@ pub(crate) fn load(path: &str, adapter: Option<ConfigAdapter>) -> anyhow::Result
         ConfigAdapter::Uci => crate::uci::compile_uhttpd_uci_full(&source),
         ConfigAdapter::Json => {
             let config: UclairConfig = serde_json::from_str(&source)?;
-            let cgi = vec![None; config.servers.len()];
-            let ubus = vec![None; config.servers.len()];
-            Ok(CompiledUci { config, cgi, ubus })
+            let len = config.servers.len();
+            Ok(CompiledUci {
+                config,
+                cgi: vec![None; len],
+                ubus: vec![None; len],
+                policies: vec![Default::default(); len],
+            })
         }
     }
 }

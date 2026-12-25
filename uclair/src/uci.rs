@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Dorian Verlaine
 
-//! 🧭 Minimal native OpenWrt UCI reader for `/etc/config/uhttpd`.
+//! 🧭 Native OpenWrt UCI reader for `/etc/config/uhttpd`.
 //!
-//! Reads OpenWrt `config uhttpd` sections directly into [`UclairConfig`] so
-//! uclair can replace `uhttpd` without asking operators to rewrite their
-//! UCI configuration (and without carrying the 43k-line Caddyfile compiler).
+//! Reads OpenWrt `config uhttpd` sections directly into [`UclairConfig`] plus
+//! per-listener CGI/ucode, `/ubus`, and admission/security policies so uclair
+//! can replace `uhttpd` without asking operators to rewrite their UCI file.
 
 use crate::cgi::{CgiConfig, DEFAULT_SCRIPT_TIMEOUT, UcodePrefix};
 use crate::ubus::{DEFAULT_UBUS_SOCKET, UbusConfig};
@@ -14,6 +14,41 @@ use std::time::Duration;
 use uclair_core::config::{
     AutoHttpsMode, GlobalConfig, HandlerConfig, RouteConfig, ServerConfig, TlsConfig, UclairConfig,
 };
+
+/// Default index filenames matching `uhttpd/main.c:init_defaults_post`.
+pub(crate) const DEFAULT_INDEX_PAGES: &[&str] =
+    &["index.html", "index.htm", "default.html", "default.htm"];
+/// Default CGI URL prefix matching `uhttpd/main.c`.
+pub(crate) const DEFAULT_CGI_PREFIX: &str = "/cgi-bin";
+/// Default concurrent CGI/ucode script slots matching `uhttpd`.
+pub(crate) const DEFAULT_MAX_REQUESTS: usize = 3;
+/// Default concurrent connection slots matching `uhttpd`.
+pub(crate) const DEFAULT_MAX_CONNECTIONS: usize = 100;
+
+/// 🛡️ Per-listener admission and HTTP policy settings from `/etc/config/uhttpd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListenerPolicy {
+    /// Maximum concurrent CGI/ucode script executions (`None` = unlimited when `0`).
+    pub(crate) max_requests: Option<usize>,
+    /// Maximum concurrent accepted TCP connections (`None` = unlimited when `0`).
+    pub(crate) max_connections: Option<usize>,
+    /// When set on a plaintext HTTP listener, redirect all requests with `307`
+    /// to `https://<host>[:port]<path_and_query>`.
+    pub(crate) redirect_https_port: Option<u16>,
+    /// Reject requests from RFC1918 IPv4 peers to non-RFC1918 server addresses.
+    pub(crate) rfc1918_filter: bool,
+}
+
+impl Default for ListenerPolicy {
+    fn default() -> Self {
+        Self {
+            max_requests: Some(DEFAULT_MAX_REQUESTS),
+            max_connections: Some(DEFAULT_MAX_CONNECTIONS),
+            redirect_https_port: None,
+            rfc1918_filter: false,
+        }
+    }
+}
 
 /// 🧾 One parsed `config uhttpd '<name>'` section from `/etc/config/uhttpd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,8 +61,10 @@ pub(crate) struct UhttpdSection {
     pub(crate) key: Option<String>,
     pub(crate) index_page: Vec<String>,
     pub(crate) redirect_https: bool,
+    pub(crate) rfc1918_filter: bool,
     pub(crate) cgi_prefix: Option<String>,
     pub(crate) ucode_prefix: Vec<String>,
+    pub(crate) lua_prefix: Vec<String>,
     pub(crate) ubus_prefix: Option<String>,
     pub(crate) ubus_socket: Option<String>,
     pub(crate) ubus_cors: bool,
@@ -37,19 +74,20 @@ pub(crate) struct UhttpdSection {
     pub(crate) max_connections: Option<u64>,
 }
 
-/// 🧭 Parses OpenWrt UCI text and extracts all `config uhttpd` sections.
+/// 🧭 Parses OpenWrt UCI text using a streaming `libuci`-compatible lexer.
+///
+/// Supports multi-line single/double-quoted values, `\\\n` line continuations,
+/// `#` comments immediately after tokens or quotes, `;` command separators, and
+/// unquoted `\` escapes.
 pub(crate) fn parse_uhttpd_uci(source: &str) -> anyhow::Result<Vec<UhttpdSection>> {
+    let commands = lex_uci_commands(source)?;
     let mut sections = Vec::new();
     let mut current: Option<UhttpdSection> = None;
 
-    for (index, raw_line) in source.lines().enumerate() {
-        let line_no = index + 1;
-        let tokens = tokenize_uci_line(raw_line)
-            .map_err(|err| anyhow::anyhow!("UCI line {line_no}: {err}"))?;
+    for (line_no, tokens) in commands {
         if tokens.is_empty() {
             continue;
         }
-
         match tokens[0].as_str() {
             "package" => {}
             "config" => {
@@ -89,15 +127,16 @@ pub(crate) fn parse_uhttpd_uci(source: &str) -> anyhow::Result<Vec<UhttpdSection
     Ok(sections)
 }
 
-/// 🧾 Compiled UCI configuration plus per-server CGI/ucode and `/ubus` settings.
+/// 🧾 Compiled UCI configuration plus per-listener CGI, `/ubus`, and policy state.
 pub(crate) struct CompiledUci {
     pub(crate) config: UclairConfig,
     pub(crate) cgi: Vec<Option<CgiConfig>>,
     pub(crate) ubus: Vec<Option<UbusConfig>>,
+    pub(crate) policies: Vec<ListenerPolicy>,
 }
 
 /// 🧾 Compiles `/etc/config/uhttpd` UCI text directly into [`UclairConfig`]
-/// plus per-server [`CgiConfig`] and [`UbusConfig`] metadata.
+/// plus per-listener [`CgiConfig`], [`UbusConfig`], and [`ListenerPolicy`].
 pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUci> {
     let sections = parse_uhttpd_uci(source)?;
     if sections.is_empty() {
@@ -107,33 +146,62 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
     let mut servers = Vec::new();
     let mut cgi_configs = Vec::new();
     let mut ubus_configs = Vec::new();
+    let mut policies = Vec::new();
+
     for section in sections {
+        let base_name = section.name.clone().unwrap_or_else(|| "uhttpd".to_string());
+        if !section.lua_prefix.is_empty() {
+            anyhow::bail!(
+                "UCI section `{base_name}` sets `lua_prefix`, which is not supported in uclair"
+            );
+        }
+
         let home = section.home.clone().unwrap_or_else(|| "/www".to_string());
-        let index = if section.index_page.is_empty() {
-            vec!["index.html".to_string()]
-        } else {
-            section.index_page.clone()
+
+        // Match uhttpd defaults (`index.html, index.htm, default.html, default.htm`)
+        // and append any configured `index_page` entries without duplicates.
+        let mut index: Vec<String> = DEFAULT_INDEX_PAGES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for entry in &section.index_page {
+            if !entry.is_empty() && !index.iter().any(|existing| existing == entry) {
+                index.push(entry.clone());
+            }
+        }
+
+        // Match uhttpd: `script_timeout '0'` disables timeout; omitted uses 60s.
+        let script_timeout = match section.script_timeout {
+            None => Some(DEFAULT_SCRIPT_TIMEOUT),
+            Some(0) => None,
+            Some(secs) => Some(Duration::from_secs(secs)),
         };
 
-        let timeout = section
-            .script_timeout
-            .map(Duration::from_secs)
-            .unwrap_or(DEFAULT_SCRIPT_TIMEOUT);
-        let ucode_prefixes: Vec<UcodePrefix> = section
-            .ucode_prefix
-            .iter()
-            .filter_map(|raw| UcodePrefix::parse(raw))
-            .collect();
-        let section_cgi = if section.cgi_prefix.is_some() || !ucode_prefixes.is_empty() {
+        // Match uhttpd: `cgi_prefix` defaults to `/cgi-bin`; explicit `''` disables CGI.
+        let cgi_prefix = match section.cgi_prefix.as_deref() {
+            None => Some(DEFAULT_CGI_PREFIX.to_string()),
+            Some("") => None,
+            Some(prefix) => Some(prefix.to_string()),
+        };
+
+        let mut ucode_prefixes = Vec::with_capacity(section.ucode_prefix.len());
+        for raw in &section.ucode_prefix {
+            let parsed = UcodePrefix::parse(raw)
+                .map_err(|reason| anyhow::anyhow!("UCI section `{base_name}`: {reason}"))?;
+            ucode_prefixes.push(parsed);
+        }
+
+        let section_cgi = if cgi_prefix.is_some() || !ucode_prefixes.is_empty() {
             Some(CgiConfig {
                 docroot: PathBuf::from(&home),
-                cgi_prefix: section.cgi_prefix.clone(),
+                cgi_prefix,
                 ucode_prefixes,
-                script_timeout: timeout,
+                script_timeout,
             })
         } else {
             None
         };
+
         let section_ubus = section.ubus_prefix.as_ref().map(|prefix| UbusConfig {
             prefix: prefix.clone(),
             socket_path: section
@@ -142,8 +210,27 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
                 .unwrap_or_else(|| DEFAULT_UBUS_SOCKET.to_string()),
             cors: section.ubus_cors,
             noauth: section.ubus_noauth,
-            timeout,
+            timeout: script_timeout,
         });
+
+        let max_requests = match section.max_requests {
+            None => Some(DEFAULT_MAX_REQUESTS),
+            Some(0) => None,
+            Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+        };
+        let max_connections = match section.max_connections {
+            None => Some(DEFAULT_MAX_CONNECTIONS),
+            Some(0) => None,
+            Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+        };
+        let first_https_port = if section.redirect_https {
+            section
+                .listen_https
+                .first()
+                .and_then(|addr| extract_port(addr))
+        } else {
+            None
+        };
 
         let static_route = RouteConfig {
             path: "/".to_string(),
@@ -165,17 +252,24 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
             matcher: None,
         };
 
-        let base_name = section.name.clone().unwrap_or_else(|| "uhttpd".to_string());
-
         if !section.listen_http.is_empty() {
             servers.push(ServerConfig {
                 name: Some("_".to_string()),
                 listen: section.listen_http.clone(),
+                // Explicitly record plaintext listeners so ports like 443/8443
+                // configured under `listen_http` are never mistaken for TLS.
+                plaintext_listen: section.listen_http.clone(),
                 routes: vec![static_route.clone()],
                 ..Default::default()
             });
             cgi_configs.push(section_cgi.clone());
             ubus_configs.push(section_ubus.clone());
+            policies.push(ListenerPolicy {
+                max_requests,
+                max_connections,
+                redirect_https_port: first_https_port,
+                rfc1918_filter: section.rfc1918_filter,
+            });
         }
 
         if !section.listen_https.is_empty() {
@@ -205,6 +299,12 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
             });
             cgi_configs.push(section_cgi);
             ubus_configs.push(section_ubus);
+            policies.push(ListenerPolicy {
+                max_requests,
+                max_connections,
+                redirect_https_port: None,
+                rfc1918_filter: section.rfc1918_filter,
+            });
         }
     }
 
@@ -225,6 +325,7 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
         },
         cgi: cgi_configs,
         ubus: ubus_configs,
+        policies,
     })
 }
 
@@ -232,6 +333,18 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
 #[cfg(test)]
 pub(crate) fn compile_uhttpd_uci(source: &str) -> anyhow::Result<UclairConfig> {
     Ok(compile_uhttpd_uci_full(source)?.config)
+}
+
+fn parse_uci_bool(value: &str, key: &str, line_no: usize) -> anyhow::Result<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" | "enabled" => Ok(true),
+        "0" | "off" | "false" | "no" | "disabled" => Ok(false),
+        _ => anyhow::bail!("UCI line {line_no}: invalid boolean `{value}` for `{key}`"),
+    }
+}
+
+fn extract_port(addr: &str) -> Option<u16> {
+    addr.rsplit_once(':')?.1.parse::<u16>().ok()
 }
 
 fn apply_uhttpd_field(
@@ -247,13 +360,15 @@ fn apply_uhttpd_field(
         "cert" => section.cert = Some(value),
         "key" => section.key = Some(value),
         "index_page" => section.index_page.push(value),
-        "redirect_https" => section.redirect_https = matches!(value.as_str(), "1" | "true" | "on"),
+        "redirect_https" => section.redirect_https = parse_uci_bool(&value, key, line_no)?,
+        "rfc1918_filter" => section.rfc1918_filter = parse_uci_bool(&value, key, line_no)?,
         "cgi_prefix" => section.cgi_prefix = Some(value),
         "ucode_prefix" => section.ucode_prefix.push(value),
+        "lua_prefix" => section.lua_prefix.push(value),
         "ubus_prefix" => section.ubus_prefix = Some(value),
         "ubus_socket" => section.ubus_socket = Some(value),
-        "ubus_cors" => section.ubus_cors = matches!(value.as_str(), "1" | "true" | "on"),
-        "ubus_noauth" => section.ubus_noauth = matches!(value.as_str(), "1" | "true" | "on"),
+        "ubus_cors" => section.ubus_cors = parse_uci_bool(&value, key, line_no)?,
+        "ubus_noauth" => section.ubus_noauth = parse_uci_bool(&value, key, line_no)?,
         "script_timeout" => {
             section.script_timeout = Some(value.parse::<u64>().map_err(|err| {
                 anyhow::anyhow!("UCI line {line_no}: invalid `script_timeout` `{value}`: {err}")
@@ -269,33 +384,95 @@ fn apply_uhttpd_field(
                 anyhow::anyhow!("UCI line {line_no}: invalid `max_connections` `{value}`: {err}")
             })?);
         }
-        // 🧭 Ignore unknown uhttpd options rather than refusing a stock OpenWrt
-        // `/etc/config/uhttpd` (which carries rfc1918_filter, lua_prefix, etc.).
-        _ => {}
+        other => {
+            tracing::warn!("⚠️ Ignoring unknown uhttpd UCI option `{other}` (line {line_no})");
+        }
     }
     Ok(())
 }
 
-/// 🔤 Tokenizes one UCI line, respecting `'...'`, `"..."`, and `#` comments.
-fn tokenize_uci_line(line: &str) -> Result<Vec<String>, &'static str> {
-    let mut tokens = Vec::new();
+/// 🔤 Streaming `libuci`-style lexer returning `(starting_line, tokens)` commands.
+fn lex_uci_commands(source: &str) -> anyhow::Result<Vec<(usize, Vec<String>)>> {
+    let mut commands = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
-    let mut chars = line.chars().peekable();
+    let mut line_no = 1usize;
+    let mut cmd_line = 1usize;
+    let mut chars = source.chars().peekable();
+
+    let flush_token = |tokens: &mut Vec<String>, current: &mut String, in_token: &mut bool| {
+        if *in_token {
+            tokens.push(std::mem::take(current));
+            *in_token = false;
+        }
+    };
+    let flush_cmd =
+        |commands: &mut Vec<(usize, Vec<String>)>, tokens: &mut Vec<String>, cmd_line: usize| {
+            if !tokens.is_empty() {
+                commands.push((cmd_line, std::mem::take(tokens)));
+            }
+        };
 
     while let Some(ch) = chars.next() {
         match ch {
-            '#' if !in_token => break,
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
+            '#' => {
+                // Comments terminate any adjacent token (e.g. `'0.0.0.0:80'#comment`).
+                flush_token(&mut tokens, &mut current, &mut in_token);
+                for inner in chars.by_ref() {
+                    if inner == '\n' {
+                        flush_cmd(&mut commands, &mut tokens, cmd_line);
+                        line_no += 1;
+                        break;
+                    }
                 }
             }
+            ';' => {
+                flush_token(&mut tokens, &mut current, &mut in_token);
+                flush_cmd(&mut commands, &mut tokens, cmd_line);
+            }
+            '\n' => {
+                flush_token(&mut tokens, &mut current, &mut in_token);
+                flush_cmd(&mut commands, &mut tokens, cmd_line);
+                line_no += 1;
+            }
+            '\r' => {}
+            c if c.is_whitespace() => {
+                flush_token(&mut tokens, &mut current, &mut in_token);
+            }
+            '\\' => match chars.peek().copied() {
+                Some('\n') => {
+                    chars.next();
+                    line_no += 1;
+                }
+                Some('\r') => {
+                    chars.next();
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    line_no += 1;
+                }
+                Some(escaped) => {
+                    if !in_token && tokens.is_empty() {
+                        cmd_line = line_no;
+                    }
+                    in_token = true;
+                    current.push(escaped);
+                    chars.next();
+                }
+                None => {}
+            },
             '\'' => {
+                if !in_token && tokens.is_empty() {
+                    cmd_line = line_no;
+                }
                 in_token = true;
+                let start_line = line_no;
                 let mut closed = false;
                 for inner in chars.by_ref() {
+                    if inner == '\n' {
+                        line_no += 1;
+                    }
                     if inner == '\'' {
                         closed = true;
                         break;
@@ -303,40 +480,56 @@ fn tokenize_uci_line(line: &str) -> Result<Vec<String>, &'static str> {
                     current.push(inner);
                 }
                 if !closed {
-                    return Err("unterminated single-quoted string");
+                    anyhow::bail!("UCI line {start_line}: unterminated single-quoted string");
                 }
             }
             '"' => {
+                if !in_token && tokens.is_empty() {
+                    cmd_line = line_no;
+                }
                 in_token = true;
+                let start_line = line_no;
                 let mut closed = false;
                 while let Some(inner) = chars.next() {
                     if inner == '\\' {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
+                        match chars.next() {
+                            Some('\n') => line_no += 1,
+                            Some('\r') => {
+                                if chars.peek() == Some(&'\n') {
+                                    chars.next();
+                                }
+                                line_no += 1;
+                            }
+                            Some(escaped) => current.push(escaped),
+                            None => break,
                         }
                     } else if inner == '"' {
                         closed = true;
                         break;
                     } else {
+                        if inner == '\n' {
+                            line_no += 1;
+                        }
                         current.push(inner);
                     }
                 }
                 if !closed {
-                    return Err("unterminated double-quoted string");
+                    anyhow::bail!("UCI line {start_line}: unterminated double-quoted string");
                 }
             }
             other => {
+                if !in_token && tokens.is_empty() {
+                    cmd_line = line_no;
+                }
                 in_token = true;
                 current.push(other);
             }
         }
     }
 
-    if in_token {
-        tokens.push(current);
-    }
-
-    Ok(tokens)
+    flush_token(&mut tokens, &mut current, &mut in_token);
+    flush_cmd(&mut commands, &mut tokens, cmd_line);
+    Ok(commands)
 }
 
 #[cfg(test)]
@@ -384,6 +577,7 @@ config cert 'defaults'
         );
         assert_eq!(main.ubus_prefix.as_deref(), Some("/ubus"));
         assert_eq!(main.script_timeout, Some(60));
+        assert!(main.rfc1918_filter);
     }
 
     #[test]
@@ -392,6 +586,10 @@ config cert 'defaults'
         assert_eq!(cfg.global.auto_https, AutoHttpsMode::Off);
         assert_eq!(cfg.servers.len(), 2);
         assert_eq!(cfg.servers[0].listen, vec!["0.0.0.0:80", "[::]:80"]);
+        assert_eq!(
+            cfg.servers[0].plaintext_listen,
+            vec!["0.0.0.0:80", "[::]:80"]
+        );
         assert!(cfg.servers[0].tls.is_none());
         assert_eq!(cfg.servers[1].listen, vec!["0.0.0.0:443", "[::]:443"]);
         let tls = cfg.servers[1].tls.as_ref().unwrap();
@@ -420,6 +618,101 @@ config uhttpd 'main'
         assert_eq!(ubus.socket_path, "/tmp/test-ubus.sock");
         assert!(ubus.cors);
         assert!(!ubus.noauth);
-        assert_eq!(ubus.timeout, Duration::from_secs(15));
+        assert_eq!(ubus.timeout, Some(Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn defaults_match_uhttpd_and_script_timeout_zero_disables_timeout() {
+        let compiled = compile_uhttpd_uci_full(
+            r#"
+config uhttpd 'main'
+    list listen_http '127.0.0.1:8443'
+    option index_page 'custom.html'
+    option script_timeout '0'
+    option max_requests '0'
+    option max_connections '0'
+"#,
+        )
+        .unwrap();
+        // M1: port 8443 under listen_http must stay marked plaintext.
+        assert_eq!(
+            compiled.config.servers[0].plaintext_listen,
+            vec!["127.0.0.1:8443"]
+        );
+        // M3: script_timeout '0' disables timeout.
+        let cgi = compiled.cgi[0].as_ref().unwrap();
+        assert_eq!(cgi.script_timeout, None);
+        // M5: default CGI prefix and appended index pages.
+        assert_eq!(cgi.cgi_prefix.as_deref(), Some("/cgi-bin"));
+        if let HandlerConfig::FileServer { index, .. } =
+            &compiled.config.servers[0].routes[0].handler
+        {
+            assert_eq!(
+                index,
+                &vec![
+                    "index.html",
+                    "index.htm",
+                    "default.html",
+                    "default.htm",
+                    "custom.html",
+                ]
+            );
+        } else {
+            panic!("expected FileServer route");
+        }
+        // H3: max_requests/max_connections 0 means unlimited.
+        assert_eq!(compiled.policies[0].max_requests, None);
+        assert_eq!(compiled.policies[0].max_connections, None);
+    }
+
+    #[test]
+    fn rejects_lua_prefix_and_invalid_ucode_prefix_and_bad_bool() {
+        assert!(
+            compile_uhttpd_uci_full(
+                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list lua_prefix '/lua=/a.lua'\n"
+            )
+            .is_err()
+        );
+        assert!(
+            compile_uhttpd_uci_full(
+                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list ucode_prefix 'missing-equals'\n"
+            )
+            .is_err()
+        );
+        assert!(
+            compile_uhttpd_uci_full(
+                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  list ucode_prefix '/../evil=/tmp/a.uc'\n"
+            )
+            .is_err()
+        );
+        assert!(
+            compile_uhttpd_uci_full(
+                "config uhttpd 'm'\n  list listen_http '127.0.0.1:8080'\n  option redirect_https 'maybe'\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn lexer_handles_multiline_quotes_continuations_comments_and_semicolons() {
+        let input = "\
+config uhttpd 'main'#inline-comment
+    list listen_http '127.0.0.1:8080'#attached; option home '/tmp/www'
+    option index_page 'a.html
+b.html'
+    option script_timeout \\
+        '42'
+    option redirect_https 'yes'
+    list listen_https '127.0.0.1:8443'
+    option cert '/etc/uhttpd.crt'
+    option key '/etc/uhttpd.key'
+";
+        let compiled = compile_uhttpd_uci_full(input).unwrap();
+        assert_eq!(compiled.config.servers[0].listen, vec!["127.0.0.1:8080"]);
+        assert_eq!(compiled.policies[0].redirect_https_port, Some(8443));
+        assert_eq!(
+            compiled.cgi[0].as_ref().unwrap().script_timeout,
+            Some(Duration::from_secs(42))
+        );
     }
 }

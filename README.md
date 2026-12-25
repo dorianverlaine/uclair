@@ -10,8 +10,9 @@
 
 ---
 
-> 🚧 **`uclair` is a work in progress.** It is not a drop-in production `uhttpd`
-> replacement yet (CGI/ucode and `/ubus` are next). Read
+> 🚧 **`uclair` is a work in progress.** P0 (static/TLS/UCI), P1 (CGI/ucode),
+> and P2 (hardened `/ubus` JSON-RPC) are implemented in code and tested locally;
+> P3 (OpenWrt `procd` and live `xr30` cutover verification) is next. Read
 > [docs/UCLAIR.md](docs/UCLAIR.md) for the charter and
 > [docs/plans/uhttpd-compat.md](docs/plans/uhttpd-compat.md) for the OpenWrt
 > compatibility roadmap.
@@ -57,9 +58,9 @@ uclair file-server --root /www --listen 0.0.0.0:8080
 ## 🗺️ Roadmap
 
 - **P0 (done)**: Static file server + manual TLS (`/etc/uhttpd.crt` / `/etc/uhttpd.key`) + native `/etc/config/uhttpd` UCI reader on `hyper 1.12` + `tokio-rustls`.
-- **P1 (next)**: `/cgi-bin/*` and `ucode` LuCI handler (`/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc`).
-- **P2 (next)**: Memory-safe `/ubus` JSON-RPC endpoint with strict response, path-count, deduplication, and batch bounds.
-- **P3**: OpenWrt `procd` init script, reload semantics, and `xr30` cutover verification.
+- **P1 (done)**: `/cgi-bin/*` and `ucode` LuCI handler (`/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc`).
+- **P2 (done)**: Memory-safe `/ubus` JSON-RPC 2.0 endpoint and pure-Rust `ubusd` wire client with strict body, nesting depth, response size, path-count, deduplication, ACL, and batch bounds.
+- **P3 (next)**: OpenWrt `procd` init script, reload semantics, and live `xr30` cutover verification.
 
 ## 📚 Documentation
 

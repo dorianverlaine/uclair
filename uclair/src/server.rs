@@ -7,6 +7,7 @@
 use crate::certs::{DynamicCertResolver, site_names, validate_tls_certificate_sources};
 use crate::cgi::{self, CgiConfig, CgiRequestMeta};
 use crate::ubus::{MAX_UBUS_POST_BYTES, UbusConfig, UbusHandler};
+use crate::uci::ListenerPolicy;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::combinators::BoxBody;
@@ -16,11 +17,12 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use std::io::Read as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use uclair_core::config::{HandlerConfig, ServerConfig, UclairConfig};
 use uclair_static::{
@@ -68,14 +70,151 @@ impl futures_core::Stream for StreamingFileBody {
 
 /// 📏 Ceiling on buffered CGI request bodies (16 MiB, covering LuCI firmware/backup uploads).
 const MAX_CGI_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Listen backlog matching standard HTTP server defaults.
+const LISTEN_BACKLOG: u32 = 1024;
 
 /// 🧱 One bound listener serving `/ubus`, CGI/ucode, and static files.
 struct ListenerState {
     file_server: Arc<FileServer>,
     cgi: Option<CgiConfig>,
     ubus: Option<Arc<UbusHandler>>,
+    cgi_permits: Option<Arc<Semaphore>>,
+    redirect_https_port: Option<u16>,
+    rfc1918_filter: bool,
     local_addr: SocketAddr,
     is_tls: bool,
+}
+
+/// 🔎 Resolves one configured listen entry (IP literal or hostname like `localhost:8080`).
+pub(crate) fn resolve_listen_addresses(raw: &str) -> anyhow::Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = raw
+        .to_socket_addrs()
+        .map_err(|err| anyhow::anyhow!("🚫 Invalid listen address `{raw}`: {err}"))?
+        .collect();
+    if addrs.is_empty() {
+        anyhow::bail!("🚫 Listen address `{raw}` resolved to no socket addresses");
+    }
+    Ok(addrs)
+}
+
+/// 🛡️ Single shared validation gate invoked by both `uclair validate` and `uclair run`.
+///
+/// Fails closed instead of silently ignoring unsupported handlers, matchers,
+/// non-root routes, empty server lists, or unresolvable listen addresses.
+pub(crate) fn validate_compiled_config(config: &UclairConfig) -> anyhow::Result<()> {
+    if config.servers.is_empty() {
+        anyhow::bail!("🚫 No servers configured");
+    }
+    validate_tls_certificate_sources(config)?;
+
+    for (idx, server) in config.servers.iter().enumerate() {
+        let label = server.name.as_deref().unwrap_or("<unnamed>");
+        let addresses = server.listen_addresses(config.global.http_port, config.global.https_port);
+        if addresses.is_empty() {
+            anyhow::bail!("🚫 Server #{idx} (`{label}`) defines no listen addresses");
+        }
+        for addr_str in &addresses {
+            let _ = resolve_listen_addresses(addr_str)?;
+        }
+
+        if server.routes.is_empty() {
+            anyhow::bail!("🚫 Server #{idx} (`{label}`) defines no routes");
+        }
+        let mut saw_file_server = false;
+        for (r_idx, route) in server.routes.iter().enumerate() {
+            if route.path != "/" && route.path != "/*" {
+                anyhow::bail!(
+                    "🚫 Server #{idx} (`{label}`) route #{r_idx} uses unsupported path `{}` (uclair only supports `/` or `/*`)",
+                    route.path
+                );
+            }
+            if route.methods.is_some() {
+                anyhow::bail!(
+                    "🚫 Server #{idx} (`{label}`) route #{r_idx} uses unsupported `methods` filter"
+                );
+            }
+            if route.matcher.is_some() {
+                anyhow::bail!(
+                    "🚫 Server #{idx} (`{label}`) route #{r_idx} uses unsupported `matcher`"
+                );
+            }
+            match &route.handler {
+                HandlerConfig::FileServer { .. } => {
+                    saw_file_server = true;
+                }
+                other => {
+                    anyhow::bail!(
+                        "🚫 Server #{idx} (`{label}`) route #{r_idx} uses unsupported handler `{}`",
+                        unsupported_handler_name(other)
+                    );
+                }
+            }
+        }
+        if !saw_file_server {
+            anyhow::bail!("🚫 Server #{idx} (`{label}`) must configure a `file_server` route");
+        }
+    }
+    Ok(())
+}
+
+fn unsupported_handler_name(handler: &HandlerConfig) -> &'static str {
+    match handler {
+        HandlerConfig::FileServer { .. } => "file_server",
+        HandlerConfig::AcmeServer(_) => "acme_server",
+        HandlerConfig::Templates { .. } => "templates",
+        HandlerConfig::ReverseProxy(_) => "reverse_proxy",
+        HandlerConfig::CopyResponse { .. } => "copy_response",
+        HandlerConfig::CopyResponseHeaders { .. } => "copy_response_headers",
+        HandlerConfig::Intercept { .. } => "intercept",
+        HandlerConfig::ForwardAuth(_) => "forward_auth",
+        HandlerConfig::Jwt(_) => "jwt",
+        HandlerConfig::Trace(_) => "trace",
+        HandlerConfig::ResponseReplace(_) => "replace",
+        HandlerConfig::ResponseStatusReplace(_) => "replace_status",
+        HandlerConfig::Redirect { .. } => "redirect",
+        HandlerConfig::Rewrite { .. } => "rewrite",
+        HandlerConfig::Abort => "abort",
+        HandlerConfig::Metrics { .. } => "metrics",
+        HandlerConfig::RequestHeaders { .. } => "request_header",
+        HandlerConfig::RequestBody { .. } => "request_body",
+        HandlerConfig::Respond { .. } => "respond",
+        HandlerConfig::Error { .. } => "error",
+        HandlerConfig::Headers { .. } => "header",
+        HandlerConfig::LogSkip => "log_skip",
+        HandlerConfig::Vars { .. } => "vars",
+        HandlerConfig::Map(_) => "map",
+        HandlerConfig::LogAppend(_) => "log_append",
+        HandlerConfig::LogName { .. } => "log_name",
+        HandlerConfig::Pipeline { .. } => "route",
+        HandlerConfig::FirstMatch { .. } => "first_match",
+        HandlerConfig::BasicAuth { .. } => "basic_auth",
+        HandlerConfig::RateLimit { .. } => "rate_limit",
+        HandlerConfig::HandleErrors { .. } => "handle_errors",
+        HandlerConfig::HandlePath { .. } => "handle_path",
+        HandlerConfig::Cors { .. } => "cors",
+        HandlerConfig::AccessControl(_) => "access_control",
+        HandlerConfig::TryFiles { .. } => "try_files",
+    }
+}
+
+/// 🔌 Binds one TCP socket with `IPV6_V6ONLY = true` on IPv6 listeners so
+/// OpenWrt's dual-stack `0.0.0.0:80` + `[::]:80` pair binds cleanly on Linux.
+fn bind_tcp_listener(addr: SocketAddr) -> anyhow::Result<TcpListener> {
+    let socket = match addr {
+        SocketAddr::V4(_) => TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => {
+            let sock = TcpSocket::new_v6()?;
+            socket2::SockRef::from(&sock).set_only_v6(true)?;
+            sock
+        }
+    };
+    let _ = socket.set_reuseaddr(true);
+    socket
+        .bind(addr)
+        .map_err(|err| anyhow::anyhow!("🚫 Failed to bind `{addr}`: {err}"))?;
+    socket
+        .listen(LISTEN_BACKLOG)
+        .map_err(|err| anyhow::anyhow!("🚫 Failed to listen on `{addr}`: {err}"))
 }
 
 /// 🚀 Runs the server on a `current_thread` runtime when `worker_threads <= 1`
@@ -84,8 +223,9 @@ pub(crate) fn run_server(
     config: UclairConfig,
     cgi_configs: Vec<Option<CgiConfig>>,
     ubus_configs: Vec<Option<UbusConfig>>,
+    policies: Vec<ListenerPolicy>,
 ) -> anyhow::Result<()> {
-    validate_tls_certificate_sources(&config)?;
+    validate_compiled_config(&config)?;
 
     let workers = config.global.worker_threads.unwrap_or(1);
     let runtime = if workers <= 1 {
@@ -99,18 +239,15 @@ pub(crate) fn run_server(
             .build()?
     };
 
-    runtime.block_on(run_async(config, cgi_configs, ubus_configs))
+    runtime.block_on(run_async(config, cgi_configs, ubus_configs, policies))
 }
 
 async fn run_async(
     config: UclairConfig,
     cgi_configs: Vec<Option<CgiConfig>>,
     ubus_configs: Vec<Option<UbusConfig>>,
+    policies: Vec<ListenerPolicy>,
 ) -> anyhow::Result<()> {
-    if config.servers.is_empty() {
-        anyhow::bail!("🚫 No servers configured");
-    }
-
     let tls_manager = Arc::new(TlsManager::new());
     let mut manual_entries = Vec::new();
     for server in &config.servers {
@@ -140,13 +277,16 @@ async fn run_async(
 
     let mut handles = Vec::new();
     for (idx, server) in config.servers.iter().enumerate() {
-        let file_server = Arc::new(build_file_server(server));
+        let file_server = Arc::new(build_file_server(server)?);
         let cgi = cgi_configs.get(idx).cloned().flatten();
         let ubus = ubus_configs
             .get(idx)
             .cloned()
             .flatten()
             .map(|cfg| Arc::new(UbusHandler::new(cfg)));
+        let policy = policies.get(idx).cloned().unwrap_or_default();
+        let cgi_permits = policy.max_requests.map(|n| Arc::new(Semaphore::new(n)));
+        let conn_permits = policy.max_connections.map(|n| Arc::new(Semaphore::new(n)));
 
         let tls_acceptor = if let Some(tls) = &server.tls {
             let resolver = Arc::new(
@@ -164,27 +304,33 @@ async fn run_async(
 
         let addresses = server.listen_addresses(config.global.http_port, config.global.https_port);
         for addr_str in addresses {
-            let addr: SocketAddr = addr_str
-                .parse()
-                .map_err(|err| anyhow::anyhow!("🚫 Invalid listen address `{addr_str}`: {err}"))?;
-            let listener = TcpListener::bind(addr)
-                .await
-                .map_err(|err| anyhow::anyhow!("🚫 Failed to bind `{addr}`: {err}"))?;
-            let is_tls = tls_acceptor.is_some();
-            let scheme = if is_tls { "https" } else { "http" };
-            tracing::info!("🚀 Listening on {scheme}://{addr}");
+            for addr in resolve_listen_addresses(&addr_str)? {
+                let listener = bind_tcp_listener(addr)?;
+                let bound_addr = listener.local_addr().unwrap_or(addr);
+                let is_tls = tls_acceptor.is_some();
+                let scheme = if is_tls { "https" } else { "http" };
+                tracing::info!("🚀 Listening on {scheme}://{bound_addr}");
 
-            let state = Arc::new(ListenerState {
-                file_server: Arc::clone(&file_server),
-                cgi: cgi.clone(),
-                ubus: ubus.clone(),
-                local_addr: addr,
-                is_tls,
-            });
-            let tls_acceptor = tls_acceptor.clone();
-            handles.push(tokio::spawn(async move {
-                accept_loop(listener, state, tls_acceptor).await;
-            }));
+                let state = Arc::new(ListenerState {
+                    file_server: Arc::clone(&file_server),
+                    cgi: cgi.clone(),
+                    ubus: ubus.clone(),
+                    cgi_permits: cgi_permits.clone(),
+                    redirect_https_port: if is_tls {
+                        None
+                    } else {
+                        policy.redirect_https_port
+                    },
+                    rfc1918_filter: policy.rfc1918_filter,
+                    local_addr: bound_addr,
+                    is_tls,
+                });
+                let tls_acceptor = tls_acceptor.clone();
+                let conn_permits = conn_permits.clone();
+                handles.push(tokio::spawn(async move {
+                    accept_loop(listener, state, tls_acceptor, conn_permits).await;
+                }));
+            }
         }
     }
 
@@ -200,6 +346,7 @@ async fn accept_loop(
     listener: TcpListener,
     state: Arc<ListenerState>,
     tls_acceptor: Option<TlsAcceptor>,
+    conn_permits: Option<Arc<Semaphore>>,
 ) {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -209,11 +356,23 @@ async fn accept_loop(
                 continue;
             }
         };
+        let conn_permit = match &conn_permits {
+            Some(sem) => match Arc::clone(sem).try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    tracing::debug!("dropping connection from {peer}: max_connections reached");
+                    drop(stream);
+                    continue;
+                }
+            },
+            None => None,
+        };
         let _ = stream.set_nodelay(true);
         let state = Arc::clone(&state);
         let tls_acceptor = tls_acceptor.clone();
 
         tokio::spawn(async move {
+            let _permit = conn_permit;
             let service = service_fn(move |req: Request<Incoming>| {
                 let state = Arc::clone(&state);
                 async move { Ok::<_, std::convert::Infallible>(handle_request(req, &state, peer).await) }
@@ -239,11 +398,72 @@ async fn accept_loop(
     }
 }
 
+/// Matching `uhttpd/utils.c:uh_addr_rfc1918`: checks RFC1918 IPv4 (including v4-mapped IPv6).
+fn is_rfc1918_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| v4.is_private()),
+    }
+}
+
+/// Builds a `307 Temporary Redirect` Location matching `uhttpd/client.c:tls_redirect_check`.
+fn https_redirect_location(host_header: &str, https_port: u16, path_and_query: &str) -> String {
+    let host = if let Some(end) = host_header.find(']') {
+        &host_header[..=end]
+    } else if let Some((h, _)) = host_header.split_once(':') {
+        h
+    } else {
+        host_header
+    };
+    if https_port == 443 {
+        format!("https://{host}{path_and_query}")
+    } else {
+        format!("https://{host}:{https_port}{path_and_query}")
+    }
+}
+
 async fn handle_request(
     req: Request<Incoming>,
     state: &ListenerState,
     peer: SocketAddr,
 ) -> Response<RespBody> {
+    // 🛡️ Match `uhttpd/client.c:rfc1918_filter_check`.
+    if state.rfc1918_filter && is_rfc1918_ip(peer.ip()) && !is_rfc1918_ip(state.local_addr.ip()) {
+        return text_response(
+            StatusCode::FORBIDDEN,
+            "Rejected request from RFC1918 IP to public server address\n",
+        );
+    }
+
+    // 🔐 Match `uhttpd/client.c:tls_redirect_check` (`307 Temporary Redirect`).
+    if !state.is_tls
+        && let Some(https_port) = state.redirect_https_port
+        && let Some(host) = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+    {
+        let target = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/");
+        let location = https_redirect_location(host, https_port, target);
+        if let Ok(val) = HeaderValue::from_str(&location) {
+            return Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(header::LOCATION, val)
+                .header(header::CONTENT_LENGTH, 0)
+                .body(empty_body())
+                .unwrap_or_else(|_| {
+                    text_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "500 Internal Server Error\n",
+                    )
+                });
+        }
+    }
+
     let method = req.method().clone();
     let version = req.version();
     let is_head = method == Method::HEAD;
@@ -290,6 +510,21 @@ async fn handle_request(
     if let Some(cgi_cfg) = &state.cgi
         && let Some(resolved) = cgi_cfg.resolve(req.uri().path())
     {
+        // 🛡️ Acquire the `max_requests` CGI slot BEFORE buffering the 16 MiB
+        // request body so concurrent uploads cannot exhaust router memory.
+        let _cgi_permit = match &state.cgi_permits {
+            Some(sem) => match Arc::clone(sem).try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    return text_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "503 Service Unavailable (max_requests reached)\n",
+                    );
+                }
+            },
+            None => None,
+        };
+
         let query = req.uri().query().unwrap_or("").to_string();
         let headers = req.headers().clone();
         let collected = match Limited::new(req.into_body(), MAX_CGI_REQUEST_BODY_BYTES)
@@ -460,7 +695,7 @@ async fn handle_request(
     }
 }
 
-fn build_file_server(server: &ServerConfig) -> FileServer {
+fn build_file_server(server: &ServerConfig) -> anyhow::Result<FileServer> {
     for route in &server.routes {
         if let HandlerConfig::FileServer {
             root,
@@ -477,7 +712,7 @@ fn build_file_server(server: &ServerConfig) -> FileServer {
             negotiate,
         } = &route.handler
         {
-            return FileServer::new(
+            return Ok(FileServer::new(
                 FileServerConfig::from_handler(
                     root,
                     index,
@@ -492,10 +727,10 @@ fn build_file_server(server: &ServerConfig) -> FileServer {
                     negotiate,
                 )
                 .with_site_encode(server),
-            );
+            ));
         }
     }
-    FileServer::serve_dir("/www")
+    anyhow::bail!("🚫 Server configures no `file_server` route (refusing fallback to `/www`)")
 }
 
 fn empty_body() -> RespBody {
@@ -533,5 +768,296 @@ async fn wait_for_shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use uclair_core::config::RouteConfig;
+
+    #[test]
+    fn validate_rejects_empty_servers_bad_addr_and_unsupported_handlers() {
+        // Empty config
+        assert!(validate_compiled_config(&UclairConfig::default()).is_err());
+
+        // Unsupported `respond` handler (H2)
+        let respond_cfg = UclairConfig {
+            servers: vec![ServerConfig {
+                name: Some("_".into()),
+                listen: vec!["127.0.0.1:8080".into()],
+                routes: vec![RouteConfig {
+                    path: "/".into(),
+                    handler: HandlerConfig::Respond {
+                        status: Some(418),
+                        body: None,
+                        headers: BTreeMap::new(),
+                    },
+                    methods: None,
+                    matcher: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_compiled_config(&respond_cfg).is_err());
+
+        // Non-root `file_server` route (H2)
+        let non_root_cfg = UclairConfig {
+            servers: vec![ServerConfig {
+                name: Some("_".into()),
+                listen: vec!["127.0.0.1:8080".into()],
+                routes: vec![RouteConfig {
+                    path: "/assets/*".into(),
+                    handler: HandlerConfig::FileServer {
+                        root: "/tmp".into(),
+                        index: vec!["index.html".into()],
+                        browse: false,
+                        browse_limit: None,
+                        compress: false,
+                        precompressed: Vec::new(),
+                        hide: Vec::new(),
+                        status: None,
+                        pass_thru: false,
+                        canonical_uris: true,
+                        etag_file_extensions: Vec::new(),
+                        negotiate: Default::default(),
+                    },
+                    methods: None,
+                    matcher: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_compiled_config(&non_root_cfg).is_err());
+
+        // Invalid listen address (M4)
+        let bad_addr_cfg = UclairConfig {
+            servers: vec![ServerConfig {
+                name: Some("_".into()),
+                listen: vec!["not-a-valid-listen-addr".into()],
+                routes: vec![RouteConfig {
+                    path: "/".into(),
+                    handler: HandlerConfig::FileServer {
+                        root: "/tmp".into(),
+                        index: vec!["index.html".into()],
+                        browse: false,
+                        browse_limit: None,
+                        compress: false,
+                        precompressed: Vec::new(),
+                        hide: Vec::new(),
+                        status: None,
+                        pass_thru: false,
+                        canonical_uris: true,
+                        etag_file_extensions: Vec::new(),
+                        negotiate: Default::default(),
+                    },
+                    methods: None,
+                    matcher: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_compiled_config(&bad_addr_cfg).is_err());
+    }
+
+    #[test]
+    fn resolves_hostname_listen_address_and_formats_https_redirect() {
+        // L3: hostnames like `localhost:<port>` must resolve cleanly.
+        let addrs = resolve_listen_addresses("localhost:38095").unwrap();
+        assert!(!addrs.is_empty());
+        assert!(addrs.iter().all(|a| a.port() == 38095));
+
+        // M2: HTTPS redirect formatting omits :443 and keeps IPv6 brackets.
+        assert_eq!(
+            https_redirect_location("router.lan:8080", 443, "/cgi-bin/luci?a=1"),
+            "https://router.lan/cgi-bin/luci?a=1"
+        );
+        assert_eq!(
+            https_redirect_location("[::1]:8080", 8443, "/status"),
+            "https://[::1]:8443/status"
+        );
+    }
+
+    #[test]
+    fn rfc1918_filter_distinguishes_private_and_public_addresses() {
+        assert!(is_rfc1918_ip("192.168.1.10".parse().unwrap()));
+        assert!(is_rfc1918_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_rfc1918_ip("172.16.5.2".parse().unwrap()));
+        assert!(is_rfc1918_ip("::ffff:192.168.1.10".parse().unwrap()));
+        assert!(!is_rfc1918_ip("203.0.113.5".parse().unwrap()));
+        assert!(!is_rfc1918_ip("127.0.0.1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn dual_stack_ipv4_and_ipv6_bind_same_port_without_eaddrinuse() {
+        let v4 = bind_tcp_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = v4.local_addr().unwrap().port();
+        if let Ok(v6) = bind_tcp_listener(SocketAddr::new("::1".parse().unwrap(), port)) {
+            assert_eq!(v6.local_addr().unwrap().port(), port);
+            drop(v6);
+        }
+        // Also verify wildcard dual-stack pair using IPV6_V6ONLY=1 when IPv6 is enabled.
+        let wild_v4 = bind_tcp_listener("0.0.0.0:0".parse().unwrap()).unwrap();
+        let wild_port = wild_v4.local_addr().unwrap().port();
+        let wild_v6_addr = SocketAddr::new("::".parse().unwrap(), wild_port);
+        match bind_tcp_listener(wild_v6_addr) {
+            Ok(wild_v6) => assert_eq!(wild_v6.local_addr().unwrap().port(), wild_port),
+            Err(err) => {
+                // Only tolerate environments without IPv6; never EADDRINUSE.
+                let msg = err.to_string();
+                assert!(
+                    !msg.contains("Address already in use") && !msg.contains("os error 98"),
+                    "H1 regression: dual-stack bind failed with {msg}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_request_enforces_redirect_https_and_rfc1918_filter() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Helper: spawn one-shot HTTP/1.1 listener using `handle_request`.
+        async fn hit(
+            state: Arc<ListenerState>,
+            peer: SocketAddr,
+            req_bytes: &'static [u8],
+        ) -> String {
+            let listener = bind_tcp_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let st = Arc::clone(&state);
+                    async move {
+                        Ok::<_, std::convert::Infallible>(handle_request(req, &st, peer).await)
+                    }
+                });
+                let _ = AutoBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client.write_all(req_bytes).await.unwrap();
+            let mut out = String::new();
+            client.read_to_string(&mut out).await.unwrap();
+            let _ = srv.await;
+            out
+        }
+
+        // M2: redirect_https returns 307 preserving path+query and omitting :443.
+        let redirect_state = Arc::new(ListenerState {
+            file_server: Arc::new(FileServer::serve_dir("/tmp")),
+            cgi: None,
+            ubus: None,
+            cgi_permits: None,
+            redirect_https_port: Some(443),
+            rfc1918_filter: false,
+            local_addr: "127.0.0.1:80".parse().unwrap(),
+            is_tls: false,
+        });
+        let resp = hit(
+            redirect_state,
+            "127.0.0.1:50000".parse().unwrap(),
+            b"GET /cgi-bin/luci?x=1 HTTP/1.1\r\nHost: router.lan:8080\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 307 "), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase()
+                .contains("location: https://router.lan/cgi-bin/luci?x=1"),
+            "{resp}"
+        );
+
+        // M6: rfc1918_filter returns 403 when peer is RFC1918 and server address is public.
+        let filter_state = Arc::new(ListenerState {
+            file_server: Arc::new(FileServer::serve_dir("/tmp")),
+            cgi: None,
+            ubus: None,
+            cgi_permits: None,
+            redirect_https_port: None,
+            rfc1918_filter: true,
+            local_addr: "203.0.113.10:80".parse().unwrap(),
+            is_tls: false,
+        });
+        let resp = hit(
+            filter_state,
+            "192.168.1.50:50000".parse().unwrap(),
+            b"GET / HTTP/1.1\r\nHost: router.example\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 403 "), "{resp}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn max_requests_rejects_excess_cgi_with_503() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!("uclair-cgi-cap-{}", std::process::id()));
+        let cgi_dir = dir.join("cgi-bin");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cgi_dir).unwrap();
+        let script = cgi_dir.join("ok.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'Content-Type: text/plain\\r\\n\\r\\nok'\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        // Pre-exhaust the 1-slot semaphore to simulate an active CGI execution.
+        let sem = Arc::new(Semaphore::new(1));
+        let _held = Arc::clone(&sem).try_acquire_owned().unwrap();
+
+        let state = Arc::new(ListenerState {
+            file_server: Arc::new(FileServer::serve_dir(&dir)),
+            cgi: Some(CgiConfig {
+                docroot: dir.clone(),
+                cgi_prefix: Some("/cgi-bin".into()),
+                ucode_prefixes: Vec::new(),
+                script_timeout: Some(std::time::Duration::from_secs(5)),
+            }),
+            ubus: None,
+            cgi_permits: Some(sem),
+            redirect_https_port: None,
+            rfc1918_filter: false,
+            local_addr: "127.0.0.1:8080".parse().unwrap(),
+            is_tls: false,
+        });
+
+        let listener = bind_tcp_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let service = service_fn(move |req: Request<Incoming>| {
+                let st = Arc::clone(&state);
+                async move { Ok::<_, std::convert::Infallible>(handle_request(req, &st, peer).await) }
+            });
+            let _ = AutoBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"GET /cgi-bin/ok.sh HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut out = String::new();
+        client.read_to_string(&mut out).await.unwrap();
+        let _ = srv.await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
     }
 }

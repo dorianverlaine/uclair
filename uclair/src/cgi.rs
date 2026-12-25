@@ -35,14 +35,46 @@ pub(crate) struct UcodePrefix {
 
 impl UcodePrefix {
     /// Parses OpenWrt's `list ucode_prefix '/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'`.
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let (prefix, script) = raw.split_once('=')?;
-        let prefix = prefix.trim().trim_end_matches('/');
-        let script = script.trim();
-        if prefix.is_empty() || !prefix.starts_with('/') || script.is_empty() {
-            return None;
+    ///
+    /// 🛡️ Rejects malformed entries, relative script paths, control bytes, and
+    /// `..` segments so `ucode_prefix` cannot escape `docroot`.
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        let Some((raw_prefix, raw_script)) = raw.split_once('=') else {
+            return Err(format!("invalid `ucode_prefix` `{raw}`: missing `=`"));
+        };
+        let prefix = raw_prefix.trim().trim_end_matches('/');
+        let script = raw_script.trim();
+        if prefix.is_empty() || !prefix.starts_with('/') {
+            return Err(format!(
+                "invalid `ucode_prefix` `{raw}`: URL prefix must start with `/`"
+            ));
         }
-        Some(Self {
+        if prefix
+            .bytes()
+            .any(|b| b == 0 || b.is_ascii_control() || b == b'\\')
+            || Path::new(prefix)
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(format!(
+                "invalid `ucode_prefix` `{raw}`: URL prefix contains forbidden characters or `..`"
+            ));
+        }
+        if script.is_empty() || !script.starts_with('/') {
+            return Err(format!(
+                "invalid `ucode_prefix` `{raw}`: script path must be absolute"
+            ));
+        }
+        if script.bytes().any(|b| b == 0 || b.is_ascii_control())
+            || Path::new(script)
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(format!(
+                "invalid `ucode_prefix` `{raw}`: script path contains forbidden characters or `..`"
+            ));
+        }
+        Ok(Self {
             prefix: prefix.to_string(),
             script: PathBuf::from(script),
         })
@@ -55,7 +87,8 @@ pub(crate) struct CgiConfig {
     pub(crate) docroot: PathBuf,
     pub(crate) cgi_prefix: Option<String>,
     pub(crate) ucode_prefixes: Vec<UcodePrefix>,
-    pub(crate) script_timeout: Duration,
+    /// `None` disables the script timeout (matching `uhttpd` `script_timeout '0'`).
+    pub(crate) script_timeout: Option<Duration>,
 }
 
 impl CgiConfig {
@@ -71,14 +104,19 @@ impl CgiConfig {
             }
         }
         if let Some((entry, path_info)) = best_ucode {
-            // If `<docroot><prefix>` is an executable CGI script (OpenWrt ships
-            // `/www/cgi-bin/luci` as an executable ucode script), prefer running
-            // it directly as standard CGI; otherwise invoke `/usr/bin/ucode`
+            // If `<docroot><prefix>` is an executable CGI script inside docroot
+            // (OpenWrt ships `/www/cgi-bin/luci` as an executable ucode script),
+            // run it directly as standard CGI; otherwise invoke `/usr/bin/ucode`
             // with our embedded `uhttpd.recv`/`uhttpd.send` bridge on `entry.script`.
             let cgi_fallback = self.docroot.join(entry.prefix.trim_start_matches('/'));
-            if is_executable_regular_file(&cgi_fallback) {
+            if let (Ok(canon_root), Ok(canon_fallback)) = (
+                std::fs::canonicalize(&self.docroot),
+                std::fs::canonicalize(&cgi_fallback),
+            ) && canon_fallback.starts_with(&canon_root)
+                && is_executable_regular_file(&canon_fallback)
+            {
                 return Some(ResolvedCgi {
-                    kind: CgiKind::Executable(cgi_fallback),
+                    kind: CgiKind::Executable(canon_fallback),
                     script_name: entry.prefix.clone(),
                     path_info: path_info.to_string(),
                 });
@@ -177,7 +215,7 @@ if (type(global.handle_request) == 'function') {
 pub(crate) async fn execute(
     resolved: &ResolvedCgi,
     req: CgiRequestMeta<'_>,
-    timeout: Duration,
+    timeout: Option<Duration>,
 ) -> Result<CgiResponse, (StatusCode, &'static str)> {
     let mut cmd = match &resolved.kind {
         CgiKind::Executable(path) => {
@@ -315,9 +353,12 @@ pub(crate) async fn execute(
         output
     };
 
-    let raw_output = tokio::time::timeout(timeout, io_future)
-        .await
-        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "504 Gateway Timeout (CGI)\n"))?;
+    let raw_output = match timeout {
+        Some(limit) => tokio::time::timeout(limit, io_future)
+            .await
+            .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "504 Gateway Timeout (CGI)\n"))?,
+        None => io_future.await,
+    };
 
     parse_cgi_output(&raw_output).ok_or((
         StatusCode::BAD_GATEWAY,
@@ -437,15 +478,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_ucode_prefix_mapping() {
+    fn parses_ucode_prefix_mapping_and_rejects_traversal() {
         let parsed = UcodePrefix::parse("/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc").unwrap();
         assert_eq!(parsed.prefix, "/cgi-bin/luci");
         assert_eq!(
             parsed.script,
             PathBuf::from("/usr/share/ucode/luci/uhttpd.uc")
         );
-        assert!(UcodePrefix::parse("relative=/foo").is_none());
-        assert!(UcodePrefix::parse("/cgi-bin/luci").is_none());
+        assert!(UcodePrefix::parse("relative=/foo").is_err());
+        assert!(UcodePrefix::parse("/cgi-bin/luci").is_err());
+        assert!(UcodePrefix::parse("/../evil.sh=/usr/bin/a.uc").is_err());
+        assert!(UcodePrefix::parse("/cgi-bin/luci=relative.uc").is_err());
+        assert!(UcodePrefix::parse("/cgi-bin/luci=/tmp/../a.uc").is_err());
     }
 
     #[test]
@@ -498,7 +542,7 @@ mod tests {
             docroot: dir.clone(),
             cgi_prefix: Some("/cgi-bin".to_string()),
             ucode_prefixes: Vec::new(),
-            script_timeout: Duration::from_secs(5),
+            script_timeout: Some(Duration::from_secs(5)),
         };
 
         // Path traversal must be rejected.
@@ -538,6 +582,25 @@ mod tests {
             "M=POST Q=a=1&b=2 P=/extra/path H=ok B=payload-123"
         );
 
+        // `script_timeout: None` (UCI `script_timeout '0'`) disables timeout.
+        let resp_no_timeout = execute(
+            &resolved,
+            CgiRequestMeta {
+                method: &Method::GET,
+                version: Version::HTTP_11,
+                query: "",
+                headers: &headers,
+                peer: "192.168.1.50:54321".parse().unwrap(),
+                local: "192.168.1.1:80".parse().unwrap(),
+                is_tls: false,
+                body: Bytes::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp_no_timeout.status, StatusCode::OK);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -561,7 +624,7 @@ mod tests {
             docroot: dir.clone(),
             cgi_prefix: Some("/cgi-bin".to_string()),
             ucode_prefixes: Vec::new(),
-            script_timeout: Duration::from_millis(100),
+            script_timeout: Some(Duration::from_millis(100)),
         };
         let resolved = cfg.resolve("/cgi-bin/slow.sh").unwrap();
         let err = execute(

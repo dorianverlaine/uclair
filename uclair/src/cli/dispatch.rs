@@ -22,7 +22,12 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                 .or(path)
                 .unwrap_or_else(|| DEFAULT_UCI_PATH.to_string());
             let compiled = super::config::load(&config_path, adapter)?;
-            run_server(compiled.config, compiled.cgi, compiled.ubus)
+            run_server(
+                compiled.config,
+                compiled.cgi,
+                compiled.ubus,
+                compiled.policies,
+            )
         }
 
         Commands::Validate {
@@ -34,7 +39,7 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                 .or(path)
                 .unwrap_or_else(|| DEFAULT_UCI_PATH.to_string());
             let compiled = super::config::load(&config_path, adapter)?.config;
-            crate::certs::validate_tls_certificate_sources(&compiled)?;
+            crate::server::validate_compiled_config(&compiled)?;
             for server in &compiled.servers {
                 let Some(tls) = &server.tls else {
                     continue;
@@ -85,7 +90,7 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                 }],
                 ..Default::default()
             };
-            run_server(config, vec![None], vec![None])
+            run_server(config, vec![None], vec![None], vec![Default::default()])
         }
 
         Commands::Version => {

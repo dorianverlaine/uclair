@@ -124,7 +124,7 @@ pub(crate) struct UbusConfig {
     pub(crate) socket_path: String,
     pub(crate) cors: bool,
     pub(crate) noauth: bool,
-    pub(crate) timeout: Duration,
+    pub(crate) timeout: Option<Duration>,
 }
 
 /// 🧱 Rendered HTTP response returned to the `hyper` dispatcher.
@@ -139,7 +139,7 @@ pub(crate) struct UbusHandler {
     prefix: String,
     cors: bool,
     noauth: bool,
-    timeout: Duration,
+    timeout: Option<Duration>,
     max_response_bytes: usize,
     backend: Arc<dyn UbusBackend>,
     permits: Arc<Semaphore>,
@@ -680,9 +680,12 @@ impl UbusHandler {
     }
 
     async fn timed_lookup(&self, path: Option<&str>) -> Result<Vec<UbusObjectInfo>, WireError> {
-        tokio::time::timeout(self.timeout, self.backend.lookup(path))
-            .await
-            .map_err(|_| WireError::Status(UBUS_STATUS_TIMEOUT))?
+        match self.timeout {
+            Some(limit) => tokio::time::timeout(limit, self.backend.lookup(path))
+                .await
+                .map_err(|_| WireError::Status(UBUS_STATUS_TIMEOUT))?,
+            None => self.backend.lookup(path).await,
+        }
     }
 
     async fn timed_invoke(
@@ -691,9 +694,12 @@ impl UbusHandler {
         method: &str,
         args: &Map<String, Value>,
     ) -> Result<InvokeResult, WireError> {
-        tokio::time::timeout(self.timeout, self.backend.invoke(obj_id, method, args))
-            .await
-            .map_err(|_| WireError::Status(UBUS_STATUS_TIMEOUT))?
+        match self.timeout {
+            Some(limit) => tokio::time::timeout(limit, self.backend.invoke(obj_id, method, args))
+                .await
+                .map_err(|_| WireError::Status(UBUS_STATUS_TIMEOUT))?,
+            None => self.backend.invoke(obj_id, method, args).await,
+        }
     }
 }
 
@@ -974,7 +980,7 @@ mod tests {
                 socket_path: "/nonexistent".into(),
                 cors: true,
                 noauth: false,
-                timeout: Duration::from_millis(timeout_ms),
+                timeout: Some(Duration::from_millis(timeout_ms)),
             },
             mock,
             max_resp,
