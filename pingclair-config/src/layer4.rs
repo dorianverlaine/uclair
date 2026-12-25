@@ -24,7 +24,7 @@ pub(crate) fn validate(config: &PingclairConfig) -> CompileResult<()> {
 
 fn validate_declarations(config: &PingclairConfig) -> CompileResult<()> {
     crate::layer4_dynamic::validate_pools(config)?;
-    let mut http: Vec<String> = config
+    let http: Vec<String> = config
         .servers
         .iter()
         .flat_map(|server| {
@@ -34,12 +34,6 @@ fn validate_declarations(config: &PingclairConfig) -> CompileResult<()> {
             server.listen_addresses(config.global.http_port, config.global.https_port)
         })
         .collect();
-    if let Some(admin) = &config.admin
-        && admin.enabled
-        && let Some(address) = pingclair_core::config::parse_listen_addr(&admin.listen)
-    {
-        http.push(address.to_string());
-    }
     let mut listeners = Vec::new();
     for server in &config.layer4 {
         if server.max_connections == 0 || server.max_connections > 4096 {

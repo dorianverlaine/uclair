@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
-use super::{TestServer, free_port, no_proxy_client, presented_server_certificate};
+use super::{TestServer, no_proxy_client, presented_server_certificate};
 
 /// 🧹 Ensures a spawned child exits if a test fails before collecting it.
 struct ChildGuard(Child);
@@ -226,10 +226,10 @@ async fn idn_sites_serve_internal_certs_and_route_over_h1_and_h2() {
     assert_eq!(no_sni.text().await.unwrap(), "zh-ok");
 }
 
-/// 🛡️ `pingclair validate`, `run`, and Admin `POST /load` handle valid Unicode
-/// JSON/Pingclairfile inputs identically and fail closed on malformed IDNA labels.
+/// 🛡️ `pingclair validate` and `run` handle valid Unicode Pingclairfile inputs
+/// and fail closed on malformed IDNA labels.
 #[tokio::test]
-async fn json_admin_load_and_cli_normalize_unicode_and_reject_invalid_idna() {
+async fn cli_validate_normalizes_unicode_and_rejects_invalid_idna() {
     let bin = env!("CARGO_BIN_EXE_pingclair");
     let dir = tempfile::tempdir().unwrap();
     let tls_store = dir.path().join("tls");
@@ -294,11 +294,6 @@ async fn json_admin_load_and_cli_normalize_unicode_and_reject_invalid_idna() {
             "example.test {\n tls internal\n cors https://xn--!\n respond \"ok\"\n}\n",
             "xn--!",
         ),
-        (
-            "bad_admin_origin",
-            "{\n admin :2019 {\n origins https://xn--!\n }\n}\nexample.test {\n tls internal\n respond \"ok\"\n}\n",
-            "xn--!",
-        ),
     ] {
         let bad_path = dir.path().join(format!("{label}.pingclair"));
         std::fs::write(&bad_path, bad_source).unwrap();
@@ -318,108 +313,6 @@ async fn json_admin_load_and_cli_normalize_unicode_and_reject_invalid_idna() {
             "run refusal for {label} must name `{expected}`; output:\n{run_err}"
         );
     }
-
-    // 3. Admin `POST /load` normalizes valid Unicode JSON routes and rejects invalid IDNA.
-    let admin_port = free_port();
-    let http_port = free_port();
-    let https_port = free_port();
-    let bootstrap_path = dir.path().join("Pingclairfile");
-    std::fs::write(
-        &bootstrap_path,
-        format!(
-            "{{\n    admin 127.0.0.1:{admin_port}\n    http_port {http_port}\n    https_port {https_port}\n}}\nhttp://127.0.0.1:{http_port} {{\n    respond \"boot\"\n}}\n"
-        ),
-    )
-    .unwrap();
-
-    let mut child = ChildGuard(
-        Command::new(bin)
-            .args(["run", "-c"])
-            .arg(&bootstrap_path)
-            .env("PINGCLAIR_TLS_STORE", &tls_store)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn admin server"),
-    );
-
-    let client = no_proxy_client();
-    let mut base_doc = None;
-    for _ in 0..200 {
-        assert!(child.0.try_wait().unwrap().is_none(), "pingclair exited");
-        if let Ok(resp) = client
-            .get(format!("http://127.0.0.1:{admin_port}/config/"))
-            .send()
-            .await
-            && resp.status().is_success()
-        {
-            base_doc = Some(resp.json::<serde_json::Value>().await.unwrap());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let mut doc = base_doc.expect("admin /config/ did not answer");
-    doc["servers"] = serde_json::json!([{
-        "name": "Unicode Admin Site",
-        "names": ["例子.测试", "*.例え.テスト"],
-        "listen": [format!("127.0.0.1:{http_port}")],
-        "routes": [
-            {
-                "path": "/*",
-                "matcher": { "host": ["sub.例え.テスト"] },
-                "handler": { "type": "respond", "status": 200, "body": "json-jp-sub" }
-            },
-            {
-                "path": "/*",
-                "handler": { "type": "respond", "status": 200, "body": "json-idn-ok" }
-            }
-        ]
-    }]);
-
-    let load_resp = client
-        .post(format!("http://127.0.0.1:{admin_port}/load"))
-        .header("Content-Type", "application/json")
-        .body(doc.to_string())
-        .send()
-        .await
-        .unwrap();
-    let load_status = load_resp.status();
-    let load_body = load_resp.text().await.unwrap();
-    assert!(
-        load_status.is_success(),
-        "Admin /load must accept Unicode JSON config: {load_status}: {load_body}"
-    );
-
-    let zh_resp = client
-        .get(format!("http://127.0.0.1:{http_port}/"))
-        .header("Host", "xn--fsqu00a.xn--0zwm56d")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(zh_resp.status(), 200);
-    assert_eq!(zh_resp.text().await.unwrap(), "json-idn-ok");
-
-    let jp_resp = client
-        .get(format!("http://127.0.0.1:{http_port}/"))
-        .header("Host", "sub.xn--r8jz45g.xn--zckzah")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(jp_resp.status(), 200);
-    assert_eq!(jp_resp.text().await.unwrap(), "json-jp-sub");
-
-    // Invalid IDNA posted to `/load` fails with 400 and leaves live routing intact.
-    let mut bad_doc = doc;
-    bad_doc["servers"][0]["names"] = serde_json::json!(["例子..测试"]);
-    let bad_resp = client
-        .post(format!("http://127.0.0.1:{admin_port}/load"))
-        .header("Content-Type", "application/json")
-        .body(bad_doc.to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert!(bad_resp.text().await.unwrap().contains("例子..测试"));
 }
 
 fn tls_client_hello(sni: &str) -> Vec<u8> {
@@ -513,75 +406,30 @@ async fn layer4_routes_unicode_sni_matching_wire_punycode() {
 /// 🔐 Real-binary end-to-end checks for:
 /// - `access_control { deny_referer 坏.例子.测试 }` blocking punycode `Referer` with 403;
 /// - `cors https://例子.测试` reflecting punycode `Origin`;
-/// - `https://例子.ｌｏｃａｌ` defaulting to internal CA TLS (`xn--fsqu00a.local`);
-/// - `admin { origins https://例子.测试; enforce_origin }` permitting punycode `Origin`.
+/// - `https://例子.ｌｏｃａｌ` defaulting to internal CA TLS (`xn--fsqu00a.local`).
 #[tokio::test]
-async fn idn_access_control_cors_admin_and_local_tls_end_to_end() {
-    // 1. Live HTTP `access_control` + `cors` + Admin IDN `origins` check.
-    let bin = env!("CARGO_BIN_EXE_pingclair");
-    let dir = tempfile::tempdir().unwrap();
-    let tls_store = dir.path().join("tls");
-    std::fs::create_dir(&tls_store).unwrap();
+async fn idn_access_control_cors_and_local_tls_end_to_end() {
+    let config = r#"
+        http://__PINGCLAIR_TEST_LISTEN__ {
+            @readiness path __PINGCLAIR_TEST_READINESS_PATH__
+            respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
 
-    let admin_port = free_port();
-    let http_port = free_port();
-    let https_port = free_port();
-    let cfg_path = dir.path().join("Pingclairfile");
-    std::fs::write(
-        &cfg_path,
-        format!(
-            r#"
-            {{
-                admin 127.0.0.1:{admin_port} {{
-                    origins https://例子.测试 例子.测试
-                    enforce_origin
-                }}
-                http_port {http_port}
-                https_port {https_port}
-            }}
-
-            http://127.0.0.1:{http_port} {{
-                cors https://例子.测试:443
-                access_control {{
-                    deny_referer 坏.例子.测试
-                }}
-                respond "allowed"
-            }}
-            "#
-        ),
-    )
-    .unwrap();
-
-    let mut child = ChildGuard(
-        Command::new(bin)
-            .args(["run", "-c"])
-            .arg(&cfg_path)
-            .env("PINGCLAIR_TLS_STORE", &tls_store)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn pingclair run"),
-    );
-
-    let client = no_proxy_client();
-    let mut ready = false;
-    for _ in 0..200 {
-        assert!(child.0.try_wait().unwrap().is_none(), "pingclair exited");
-        if let Ok(resp) = client
-            .get(format!("http://127.0.0.1:{http_port}/"))
-            .send()
-            .await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
+            cors https://例子.测试:443
+            access_control {
+                deny_referer 坏.例子.测试
+            }
+            respond "allowed"
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(ready, "IDN access/cors/admin server failed to become ready");
+    "#;
+    let mut server = TestServer::new_pingclairfile(config);
+    assert!(
+        server.wait_until_ready().await,
+        "IDN access/cors server failed to become ready"
+    );
+    let client = no_proxy_client();
 
     let blocked = client
-        .get(format!("http://127.0.0.1:{http_port}/"))
+        .get(server.url(0, "/"))
         .header("Referer", "https://xn--7es.xn--fsqu00a.xn--0zwm56d/")
         .send()
         .await
@@ -593,7 +441,7 @@ async fn idn_access_control_cors_admin_and_local_tls_end_to_end() {
     );
 
     let allowed = client
-        .get(format!("http://127.0.0.1:{http_port}/"))
+        .get(server.url(0, "/"))
         .header("Referer", "https://xn--fsqu00a.xn--0zwm56d/")
         .header("Origin", "https://xn--fsqu00a.xn--0zwm56d")
         .send()
@@ -608,26 +456,7 @@ async fn idn_access_control_cors_admin_and_local_tls_end_to_end() {
         Some("https://xn--fsqu00a.xn--0zwm56d")
     );
     assert_eq!(allowed.text().await.unwrap(), "allowed");
-
-    let admin_ok = client
-        .get(format!("http://127.0.0.1:{admin_port}/config/"))
-        .header("Host", "xn--fsqu00a.xn--0zwm56d")
-        .header("Origin", "https://xn--fsqu00a.xn--0zwm56d")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(admin_ok.status(), reqwest::StatusCode::OK);
-
-    let admin_forbidden = client
-        .get(format!("http://127.0.0.1:{admin_port}/config/"))
-        .header("Host", "xn--fsqu00a.xn--0zwm56d")
-        .header("Origin", "https://unconfigured.example")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(admin_forbidden.status(), reqwest::StatusCode::FORBIDDEN);
-
-    drop(child);
+    drop(server);
 
     // 2. Fullwidth `.ｌｏｃａｌ` defaults to the internal authority without explicit `tls internal`.
     let local_config = r#"

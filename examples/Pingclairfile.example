@@ -7,7 +7,7 @@
 	# 📧 ACME contact address for automatic public certificates.
 	# email admin@example.com
 
-	# 📊 Expose Prometheus metrics on the Admin API `/metrics` endpoint.
+	# 📊 Collect Prometheus metrics; expose them with a `metrics /metrics` route.
 	# metrics
 
 	# 🌐 Server-wide protocol policy and trusted proxy configuration.

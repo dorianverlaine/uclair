@@ -16,20 +16,9 @@ mod scheme_ports;
 #[path = "integration/automatic_https_policy.rs"]
 mod automatic_https_policy;
 
-#[path = "integration/admin_etag.rs"]
-mod admin_etag;
-
-#[path = "integration/admin_reload.rs"]
-mod admin_reload;
-
-#[path = "integration/metrics_reload.rs"]
-mod metrics_reload;
-
 #[path = "integration/log_channel_reload.rs"]
 mod log_channel_reload;
 
-#[path = "integration/admin_compat.rs"]
-mod admin_compat;
 #[path = "integration/encode.rs"]
 mod encode;
 #[path = "integration/encode_review.rs"]
@@ -52,9 +41,6 @@ mod service_reload;
 
 #[path = "integration/cli_args.rs"]
 mod cli_args;
-
-#[path = "integration/cli_empty.rs"]
-mod cli_empty;
 
 // 🧩 Third-party Caddy module diagnostics, `adapt --report`, and `list-modules --packages` (#356).
 #[path = "integration/plugin_diagnostics.rs"]
@@ -149,10 +135,6 @@ mod cache;
 #[path = "integration/cache_private_fields.rs"]
 mod cache_private_fields;
 
-// 🔑 A cached response belongs to the upstream that produced it.
-#[path = "integration/cache_dynamic_upstream.rs"]
-mod cache_dynamic_upstream;
-
 // 🗜️ `Accept-Encoding` negotiation tests live beside this file for the same
 // reason; they reuse its `TestServer` harness.
 #[path = "integration/content_negotiation.rs"]
@@ -223,10 +205,6 @@ mod sni_alerts;
 #[path = "integration/h3_bind.rs"]
 mod h3_bind;
 
-// 🔧 Admin listener binding at startup; the same shape as the HTTP/3 case.
-#[path = "integration/admin_bind.rs"]
-mod admin_bind;
-
 // 🧩 Site middleware must reach terminal `handle` routes as well as fallback routes.
 #[path = "integration/site_middleware.rs"]
 mod site_middleware;
@@ -238,10 +216,6 @@ mod forward_auth_tls;
 // 🏷️ Which errors say they were generated here (RFC 9209 `Proxy-Status`).
 #[path = "integration/proxy_status.rs"]
 mod proxy_status;
-
-// 🔐 What the admin API's 401 tells a client about how to authenticate.
-#[path = "integration/admin_challenge.rs"]
-mod admin_challenge;
 
 // 🧭 `TRACE` and the `Max-Forwards` hop budget.
 #[path = "integration/max_forwards.rs"]
@@ -359,30 +333,15 @@ mod client_ip_headers;
 #[path = "integration/underscore_headers.rs"]
 mod underscore_headers;
 
-// 🙈 What the admin API's configuration reads show of a configured secret.
-#[path = "integration/admin_secrets.rs"]
-mod admin_secrets;
-
 // 📁 Filenames that are not valid UTF-8; 🐧 Linux only, APFS refuses them.
 #[cfg(target_os = "linux")]
 #[path = "integration/non_utf8_paths.rs"]
 mod non_utf8_paths;
 
-/// 🩺 The exact body `GET /health` serves on the admin listener
-/// (`pingclair-api/src/server.rs`). Readiness compares against this rather
-/// than against "some response arrived", so a 404 from a stale listener on the
-/// same port cannot be mistaken for the child under test being up.
-const ADMIN_HEALTH_BODY: &str = r#"{"status":"healthy"}"#;
-
 struct TestServer {
     process: Child,
     watchdog: Option<Child>,
     server_addresses: Vec<Vec<SocketAddr>>,
-    admin_address: Option<SocketAddr>,
-    /// 🔐 The `api_key` the readiness probe must present, when the fixture
-    /// configured one. Without it a key-protected `/health` answers 401 and the
-    /// probe would wait out its budget on a listener that is already up.
-    admin_key: Option<String>,
     readiness_path: String,
     readiness_token: String,
     stdout_path: PathBuf,
@@ -402,8 +361,7 @@ struct TestServer {
 /// binds it. In that gap another test in the same process can open its own
 /// fixture on `127.0.0.1:0` and be handed the very same number. On Linux the
 /// child binds `[::]:port`, collides with that fixture, and exits with
-/// "Address already in use" — the admin port included, since #188 made that
-/// bind stop startup too. Nothing the child did was wrong, so the readiness
+/// "Address already in use". Nothing the child did was wrong, so the readiness
 /// waits respawn it on fresh ports instead of failing the test (issue #184).
 #[derive(Clone)]
 enum LaunchRecipe {
@@ -418,7 +376,7 @@ enum LaunchRecipe {
 /// it; each discarded attempt prints its stderr first.
 const MAX_BIND_RACE_RESPAWNS: u32 = 3;
 
-/// 🚀 Printed by `pingclair run` once its admin and site listeners are bound
+/// 🚀 Printed by `pingclair run` once its site listeners are bound
 /// (`pingclair/src/run.rs`); readiness probes wait for it.
 const STARTUP_BANNER: &str = "🚀 Pingclair running...";
 
@@ -470,8 +428,6 @@ impl TestServer {
             &readiness_token,
             &mut reservations,
         );
-        let admin_address = prepare_admin_listener(&mut config, &mut reservations);
-
         // 🧪 Keep every test artifact together so cleanup is atomic and inspectable.
         let mut file = std::fs::File::create(&config_path).unwrap();
         file.write_all(serde_json::to_string_pretty(&config).unwrap().as_bytes())
@@ -481,7 +437,6 @@ impl TestServer {
             temp_dir,
             config_path,
             server_addresses,
-            admin_address,
             readiness_path,
             readiness_token,
             reservations,
@@ -532,9 +487,6 @@ impl TestServer {
         let http_companion_address = config_template
             .contains("__PINGCLAIR_TEST_HTTP_PORT__")
             .then(|| reserve_loopback_listener(&mut reservations));
-        let admin_address = config_template
-            .contains("__PINGCLAIR_TEST_ADMIN_LISTEN__")
-            .then(|| reserve_loopback_listener(&mut reservations));
         let config = config_template
             .replace("__PINGCLAIR_TEST_LISTEN__", &address.to_string())
             .replace("__PINGCLAIR_TEST_PORT__", &address.port().to_string())
@@ -545,12 +497,6 @@ impl TestServer {
                     .unwrap_or_else(|| "80".to_string()),
             )
             .replace("__PINGCLAIR_TEST_HTTPS_PORT__", &address.port().to_string())
-            .replace(
-                "__PINGCLAIR_TEST_ADMIN_LISTEN__",
-                &admin_address
-                    .map(|address| address.to_string())
-                    .unwrap_or_else(|| "127.0.0.1:2019".to_string()),
-            )
             .replace("__PINGCLAIR_TEST_READINESS_PATH__", &readiness_path)
             .replace("__PINGCLAIR_TEST_READINESS_TOKEN__", &readiness_token);
         assert!(
@@ -585,7 +531,6 @@ impl TestServer {
             temp_dir,
             config_path,
             server_addresses,
-            admin_address,
             readiness_path,
             readiness_token,
             reservations,
@@ -600,7 +545,6 @@ impl TestServer {
         temp_dir: tempfile::TempDir,
         config_path: PathBuf,
         server_addresses: Vec<Vec<SocketAddr>>,
-        admin_address: Option<SocketAddr>,
         readiness_path: String,
         readiness_token: String,
         reservations: Vec<PortReservation>,
@@ -675,8 +619,6 @@ impl TestServer {
             process,
             watchdog,
             server_addresses,
-            admin_address,
-            admin_key: None,
             readiness_path,
             readiness_token,
             stdout_path,
@@ -695,8 +637,7 @@ impl TestServer {
     /// waits call this: a caller that read an address before waiting would
     /// hold a port the new child no longer uses.
     fn respawn_after_bind_race(&mut self) -> bool {
-        // 🔎 Every startup bind failure, admin listener included, ends the
-        // process with the error on stderr.
+        // 🔎 Every startup bind failure ends the process with the error on stderr.
         let lost_race = std::fs::read_to_string(&self.stderr_path)
             .is_ok_and(|output| output.contains("Address already in use"));
         if self.bind_race_respawns >= MAX_BIND_RACE_RESPAWNS || !lost_race {
@@ -708,17 +649,9 @@ impl TestServer {
              respawning on fresh ports."
         );
         let mut fresh = Self::launch(self.recipe.clone());
-        fresh.admin_key = self.admin_key.take();
         fresh.bind_race_respawns = attempt;
         *self = fresh;
         true
-    }
-
-    /// 🔐 Declares the `api_key` this fixture configured, so the readiness probe
-    /// can authenticate. Call it before [`Self::wait_until_ready`].
-    fn with_admin_key(mut self, key: &str) -> Self {
-        self.admin_key = Some(key.to_string());
-        self
     }
 
     fn url(&self, server_index: usize, path: &str) -> String {
@@ -742,15 +675,6 @@ impl TestServer {
     /// 🎧 Returns one specific listener of a server that binds several.
     fn listener_address(&self, server_index: usize, listener_index: usize) -> SocketAddr {
         self.server_addresses[server_index][listener_index]
-    }
-
-    fn admin_url(&self, path: &str) -> String {
-        format!(
-            "http://{}{}",
-            self.admin_address
-                .expect("admin listener is not configured"),
-            path
-        )
     }
 
     fn exit_status(&mut self) -> Option<ExitStatus> {
@@ -782,17 +706,8 @@ impl TestServer {
         self.stopped = true;
     }
 
-    /// 🔐 A probe request carrying the fixture's `api_key`, if it declared one.
-    fn admin_probe(&self, client: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
-        let request = client.get(url);
-        match &self.admin_key {
-            Some(key) => request.header("Authorization", format!("Bearer {key}")),
-            None => request,
-        }
-    }
-
     /// 🚦 Whether the child has printed its startup banner, which it does only
-    /// after every site listener and the admin listener are bound.
+    /// after every site listener is bound.
     ///
     /// A probe sent before that can reach whoever holds the port instead. The
     /// harness releases its reservations just before the child starts, so
@@ -837,11 +752,7 @@ impl TestServer {
 
         let client = no_proxy_client();
         let url = self.url(0, &self.readiness_path);
-        let admin_url = self
-            .admin_address
-            .map(|address| format!("http://{address}/health"));
         let mut server_ready = false;
-        let mut admin_ready = admin_url.is_none();
         for _ in 0..READINESS_ATTEMPTS {
             if let Some(status) = self.exit_status() {
                 eprintln!("❌ Server exited unexpectedly with status: {status}");
@@ -868,34 +779,19 @@ impl TestServer {
                 server_ready = body == self.readiness_token
                     && every_reserved_listener_accepts(&self.server_addresses[0]).await;
             }
-            // 🎯 Any completed request used to count as admin readiness, so a
-            // 404 from a wrong or half-initialised listener read as ready and
-            // the real assertion failed later with an unrelated status. Demand
-            // the exact health response, the same way the site check demands
-            // the exact readiness token.
-            if !admin_ready
-                && let Some(url) = &admin_url
-                && let Ok(response) = self.admin_probe(&client, url).send().await
-                && response.status() == reqwest::StatusCode::OK
-                && let Ok(body) = response.text().await
-            {
-                admin_ready = body == ADMIN_HEALTH_BODY;
-            }
-            if server_ready && admin_ready {
+            if server_ready {
                 return Readiness::Ready;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
-        eprintln!(
-            "⏳ Timed out waiting for test readiness (server={server_ready}, admin={admin_ready})."
-        );
+        eprintln!("⏳ Timed out waiting for test readiness (server={server_ready}).");
         self.stop();
         self.print_diagnostics();
         Readiness::TimedOut
     }
 
-    /// 🔐 Waits for TLS readiness and the configured Admin listener together.
+    /// 🔐 Waits for TLS readiness.
     async fn wait_until_tls_ready(&mut self, host: &str) -> bool {
         loop {
             match self.wait_until_tls_ready_once(host).await {
@@ -917,12 +813,7 @@ impl TestServer {
             .build()
             .unwrap();
         let url = self.tls_url(0, host, &self.readiness_path);
-        let admin_url = self
-            .admin_address
-            .map(|address| format!("http://{address}/health"));
-        let admin_client = no_proxy_client();
         let mut tls_ready = false;
-        let mut admin_ready = admin_url.is_none();
         for _ in 0..READINESS_ATTEMPTS {
             if let Some(status) = self.exit_status() {
                 eprintln!("❌ Server exited unexpectedly with status: {status}");
@@ -943,16 +834,7 @@ impl TestServer {
             {
                 tls_ready = true;
             }
-            if !admin_ready
-                && let Some(url) = &admin_url
-                && let Ok(response) = admin_client.get(url).send().await
-                && response.status() == reqwest::StatusCode::OK
-                && let Ok(body) = response.text().await
-                && body == ADMIN_HEALTH_BODY
-            {
-                admin_ready = true;
-            }
-            if tls_ready && admin_ready {
+            if tls_ready {
                 return Readiness::Ready;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1130,27 +1012,6 @@ fn prepare_server_listeners(
         .collect()
 }
 
-fn prepare_admin_listener(
-    config: &mut serde_json::Value,
-    reservations: &mut Vec<PortReservation>,
-) -> Option<SocketAddr> {
-    let admin = config.get_mut("admin")?.as_object_mut()?;
-    if !admin
-        .get("enabled")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-
-    let address = reserve_loopback_listener(reservations);
-    admin.insert(
-        "listen".to_string(),
-        serde_json::Value::String(address.to_string()),
-    );
-    Some(address)
-}
-
 /// 🧭 Tests must talk directly to Pingclair, even when macOS has a loopback proxy.
 fn no_proxy_client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
@@ -1171,11 +1032,6 @@ fn free_port() -> u16 {
         .local_addr()
         .expect("the probe listener has an address")
         .port()
-}
-
-/// 🔎 Whether nothing is listening on `127.0.0.1:port` at this instant.
-fn port_is_free(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// 🧭 Sends one raw HTTP request through a chosen PROXY protocol transport source.
@@ -2137,211 +1993,6 @@ async fn test_bounded_upstream_status_retry_preserves_request_body_safety() {
 }
 
 #[tokio::test]
-async fn test_overload_and_circuit_breaker_fail_fast_and_survive_reload() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::AsyncWriteExt;
-
-    let upstream = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let upstream_address = upstream.local_addr().unwrap();
-    let queue_hits = Arc::new(AtomicUsize::new(0));
-    let capacity_hits = Arc::new(AtomicUsize::new(0));
-    let circuit_hits = Arc::new(AtomicUsize::new(0));
-    let counters = (
-        queue_hits.clone(),
-        capacity_hits.clone(),
-        circuit_hits.clone(),
-    );
-    let upstream_task = tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = upstream.accept().await.unwrap();
-            let counters = counters.clone();
-            tokio::spawn(async move {
-                let request =
-                    read_until_marker(&mut stream, b"\r\n\r\n", Duration::from_secs(2)).await;
-                let path = String::from_utf8_lossy(&request)
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap()
-                    .to_string();
-                let (status, body) = match path.as_str() {
-                    "/queue" => {
-                        counters.0.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        ("200 OK", "queue")
-                    }
-                    "/capacity" => {
-                        counters.1.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        ("200 OK", "capacity")
-                    }
-                    "/circuit" => {
-                        let hit = counters.2.fetch_add(1, Ordering::SeqCst) + 1;
-                        if hit <= 2 {
-                            ("503 Service Unavailable", "failure")
-                        } else {
-                            ("200 OK", "recovered")
-                        }
-                    }
-                    _ => panic!("unexpected overload-test path: {path}"),
-                };
-                stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            });
-        }
-    });
-
-    let queue_route = serde_json::json!({
-        "path": "/queue",
-        "handler": {
-            "type": "reverse_proxy",
-            "upstreams": [format!("http://{upstream_address}")],
-            "overload": {
-                "max_in_flight": 1,
-                "max_pending": 1,
-                "pending_timeout_ms": 100
-            }
-        }
-    });
-    let capacity_route = serde_json::json!({
-        "path": "/capacity",
-        "handler": {
-            "type": "reverse_proxy",
-            "upstreams": [format!("http://{upstream_address}")],
-            "overload": { "upstream_max_connections": 1 }
-        }
-    });
-    let circuit_route = serde_json::json!({
-        "path": "/circuit",
-        "handler": {
-            "type": "reverse_proxy",
-            "upstreams": [format!("http://{upstream_address}")],
-            "retry": { "max_attempts": 1 },
-            "circuit_breaker": {
-                "consecutive_failures": 2,
-                "open_duration_ms": 2000,
-                "half_open_requests": 1,
-                "failure_statuses": [503]
-            }
-        }
-    });
-    let config = serde_json::json!({
-        "global": { "http3": false, "metrics": true },
-        "admin": { "enabled": true, "listen": "127.0.0.1:0" },
-        "servers": [{
-            "listen": ["127.0.0.1:0"],
-            "routes": [
-                queue_route.clone(),
-                capacity_route.clone(),
-                circuit_route.clone()
-            ]
-        }]
-    })
-    .to_string();
-    let mut server = TestServer::new(&config);
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let first_client = client.clone();
-    let first_url = server.url(0, "/queue");
-    let first = tokio::spawn(async move { first_client.get(first_url).send().await.unwrap() });
-    while queue_hits.load(Ordering::SeqCst) != 1 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let pending_client = client.clone();
-    let pending_url = server.url(0, "/queue");
-    let pending =
-        tokio::spawn(async move { pending_client.get(pending_url).send().await.unwrap() });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let rejected = client.get(server.url(0, "/queue")).send().await.unwrap();
-    assert_eq!(rejected.status(), 429);
-    assert_eq!(pending.await.unwrap().status(), 503);
-    assert_eq!(first.await.unwrap().status(), 200);
-    assert_eq!(queue_hits.load(Ordering::SeqCst), 1);
-
-    let held_client = client.clone();
-    let held_url = server.url(0, "/capacity");
-    let held = tokio::spawn(async move { held_client.get(held_url).send().await.unwrap() });
-    while capacity_hits.load(Ordering::SeqCst) != 1 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let rejected = client.get(server.url(0, "/capacity")).send().await.unwrap();
-    assert_eq!(rejected.status(), 503);
-    assert_eq!(held.await.unwrap().status(), 200);
-    assert_eq!(capacity_hits.load(Ordering::SeqCst), 1);
-
-    for _ in 0..2 {
-        let response = client.get(server.url(0, "/circuit")).send().await.unwrap();
-        assert_eq!(response.status(), 503);
-    }
-    let rejected = client.get(server.url(0, "/circuit")).send().await.unwrap();
-    assert_eq!(rejected.status(), 503);
-    assert_eq!(circuit_hits.load(Ordering::SeqCst), 2);
-
-    let reloaded = serde_json::json!({
-        "listen": [server.address(0).to_string()],
-        "routes": [
-            {
-                "path": server.readiness_path.clone(),
-                "handler": {
-                    "type": "respond",
-                    "status": 200,
-                    "body": server.readiness_token.clone()
-                }
-            },
-            queue_route,
-            capacity_route,
-            circuit_route
-        ]
-    });
-    let response = client
-        .post(server.admin_url("/config/0"))
-        .json(&reloaded)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let still_open = client.get(server.url(0, "/circuit")).send().await.unwrap();
-    assert_eq!(still_open.status(), 503);
-    assert_eq!(circuit_hits.load(Ordering::SeqCst), 2);
-
-    let metrics = client
-        .get(server.admin_url("/metrics"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(metrics.contains("pingclair_overload_rejections_total"));
-    assert!(metrics.contains("reason=\"queue_full\""));
-    assert!(metrics.contains("reason=\"queue_timeout\""));
-    assert!(metrics.contains("reason=\"upstream_capacity\""));
-    assert!(metrics.contains("reason=\"circuit_open\""));
-    assert!(metrics.contains("pingclair_circuit_state"));
-
-    tokio::time::sleep(Duration::from_millis(2_050)).await;
-    let recovered = client.get(server.url(0, "/circuit")).send().await.unwrap();
-    assert_eq!(recovered.status(), 200);
-    assert_eq!(recovered.text().await.unwrap(), "recovered");
-    assert_eq!(circuit_hits.load(Ordering::SeqCst), 3);
-
-    upstream_task.abort();
-    let _ = upstream_task.await;
-}
-
-#[tokio::test]
 async fn test_listener_resource_limits_reject_before_dispatch_without_hanging() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2943,83 +2594,6 @@ async fn test_static_file_server() {
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.unwrap();
     assert_eq!(text, "<h1>Hello World</h1>");
-}
-
-#[tokio::test]
-async fn test_admin_api_hot_reload() {
-    // 📄 Create distinct fixtures for both configuration versions.
-    let tmp_dir = tempfile::tempdir().unwrap();
-    let v1_path = tmp_dir.path().join("v1.txt");
-    let v2_path = tmp_dir.path().join("v2.txt");
-    std::fs::write(&v1_path, "Version 1").unwrap();
-    std::fs::write(&v2_path, "Version 2").unwrap();
-    let root_path = tmp_dir.path().to_str().unwrap().replace("\\", "/");
-
-    // 🚀 Start with the initial JSON configuration.
-    let init_config = format!(
-        r#"{{
-        "admin": {{
-            "enabled": true,
-            "listen": "127.0.0.1:0"
-        }},
-        "servers": [
-            {{
-                "listen": ["127.0.0.1:0"],
-                "routes": [
-                    {{
-                        "path": "/",
-                        "handler": {{
-                            "type": "file_server",
-                            "root": "{root_path}",
-                            "index": ["v1.txt"]
-                        }}
-                    }}
-                ]
-            }}
-        ]
-    }}"#
-    );
-
-    let mut server = TestServer::new(&init_config);
-    assert!(server.wait_until_ready().await, "Server V1 failed to start");
-
-    // ✅ Verify that the first index file is active.
-    let server_url = server.url(0, "/");
-    let resp = no_proxy_client().get(&server_url).send().await.unwrap();
-    assert_eq!(resp.text().await.unwrap(), "Version 1");
-
-    // 🔄 Apply the replacement configuration through the Admin API.
-    let listen_address = server.address(0).to_string();
-    let new_config_obj = serde_json::json!({
-        "listen": [listen_address],
-        "routes": [
-            {
-                "path": "/",
-                "handler": {
-                    "type": "file_server",
-                    "root": root_path,
-                    "index": ["v2.txt"],
-                    "browse": false
-                }
-            }
-        ]
-    });
-
-    let client = no_proxy_client();
-    let reload_resp = client
-        .post(server.admin_url("/config/0"))
-        .json(&new_config_obj)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(reload_resp.status(), 200);
-
-    // ✅ Verify that the replacement index file is active.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let resp_v2 = client.get(&server_url).send().await.unwrap();
-    assert_eq!(resp_v2.text().await.unwrap(), "Version 2");
 }
 
 #[tokio::test]
@@ -7107,678 +6681,6 @@ async fn test_file_server_trailing_slash_redirects() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 }
 
-/// 📤 The admin API adapts a Pingclairfile, exports a re-loadable config
-/// document, and replaces a server via POST /load.
-#[tokio::test]
-async fn test_admin_adapt_export_and_load() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/ready-a", "ready-a"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-
-    // 🧭 POST /adapt turns Pingclairfile text into the native JSON document.
-    let adapted = client
-        .post(server.admin_url("/adapt"))
-        .header("Content-Type", "text/caddyfile")
-        .body(":8080 {\n    respond \"adapted-ok\"\n}\n")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(adapted.status(), reqwest::StatusCode::OK);
-    let adapted_json: serde_json::Value = adapted.json().await.unwrap();
-    assert_eq!(adapted_json["servers"][0]["name"], "_");
-
-    // 🧭 GET /config exports a document shaped like the config file.
-    let exported = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(exported.status(), reqwest::StatusCode::OK);
-    let exported_json: serde_json::Value = exported.json().await.unwrap();
-    assert!(
-        exported_json["servers"].is_array(),
-        "GET /config must return a servers array"
-    );
-
-    // 📤 POST /load replaces a server with a full document.
-    let document = serde_json::json!({
-        "admin": {
-            "enabled": true,
-            "listen": server.admin_address.unwrap().to_string()
-        },
-        "servers": [{
-            "name": "_",
-            "names": [],
-            "listen": [server.address(0).to_string()],
-            "routes": [{
-                "path": "/*",
-                "handler": {"type": "respond", "status": 200, "body": "loaded-ok"}
-            }]
-        }]
-    });
-    let loaded = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    let loaded_status = loaded.status();
-    let _ = loaded.text().await;
-    assert_eq!(loaded_status, reqwest::StatusCode::OK);
-
-    let response = client.get(server.url(0, "/")).send().await.unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "loaded-ok");
-
-    // 🛡️ A document changing listener topology is restart-required; the
-    // process must not claim that only its TCP subset took effect.
-    // 🔌 A port this process knows is free, rather than port 1 — see
-    // `free_port`.
-    let new_listener_port = free_port();
-    let bad = serde_json::json!({
-        "admin": {
-            "enabled": true,
-            "listen": server.admin_address.unwrap().to_string()
-        },
-        "servers": [{
-            "name": "bad",
-            "listen": [format!("127.0.0.1:{new_listener_port}")],
-            "routes": []
-        }]
-    });
-    let refused = client
-        .post(server.admin_url("/load"))
-        .json(&bad)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(refused.status(), reqwest::StatusCode::CONFLICT);
-    let refusal: serde_json::Value = refused.json().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-    // 🧭 The refused document must not have taken the socket it named — the
-    // contract, rather than the kernel's opinion of a low port.
-    assert!(
-        port_is_free(new_listener_port),
-        "a restart-required transaction must not bind its proposed listener"
-    );
-    // 🧭 The previous config must still be live.
-    let response = client.get(server.url(0, "/")).send().await.unwrap();
-    assert_eq!(response.text().await.unwrap(), "loaded-ok");
-}
-
-/// 🚫 POST /load must refuse a Caddy JSON document instead of answering
-/// "Config loaded" while applying zero servers.
-///
-/// The Getting Started tutorial uploads Caddy's native
-/// `{"apps":{"http":{...}}}` document. Pingclair's root config schema has no
-/// `apps` field, and serde used to ignore unknown fields, so the request
-/// returned 200 with an empty configuration and the running server stayed
-/// untouched. An operator following the tutorial believed the config was
-/// live; the regression test pins the fail-closed behavior on the real
-/// binary and the real admin socket.
-#[tokio::test]
-async fn test_admin_load_rejects_caddy_json() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile(
-        "/__ready_caddy_json",
-        "still-ready",
-    ));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let caddy_document = r#"{"apps":{"http":{"servers":{"example":{"listen":[":2015"],"routes":[{"handle":[{"handler":"static_response","body":"Hello, world!"}]}]}}}}}"#;
-    let response = client
-        .post(server.admin_url("/load"))
-        .header("Content-Type", "application/json")
-        .body(caddy_document)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-    let body = response.text().await.unwrap();
-    // 🚫 The refusal must name the difference, not the first key it tripped
-    // over. `unknown field `apps`` is true and reads as a typo in a document
-    // its author copied from a working Caddy installation — which sends them
-    // looking for the misspelling instead of at the spelling this endpoint
-    // takes.
-    assert!(
-        body.contains("not Caddy's"),
-        "the refusal must say whose shape this endpoint takes; got: {body}"
-    );
-    assert!(
-        body.contains("text/caddyfile"),
-        "the refusal must point at the spelling that does work; got: {body}"
-    );
-    assert!(
-        !body.contains("unknown field"),
-        "and must not report a valid Caddy key as a misspelling; got: {body}"
-    );
-
-    // 🧭 The previously loaded server must still be answering unchanged.
-    let response = client
-        .get(server.url(0, "/__ready_caddy_json"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "still-ready");
-}
-
-/// 🚫 POST /load must refuse a mistyped `client_auth` field rather than
-/// installing a weaker mutual-TLS mode than the operator asked for.
-///
-/// The document below says `require_and_verify` — verify the client's chain
-/// against the named CA — but spells the key `modde`. Serde used to drop the
-/// unrecognised key and fall back to the default mode, which demands a
-/// certificate and then never checks who signed it. The load succeeded, the
-/// admin API answered "Config loaded", and the site accepted any certificate
-/// at all. Nothing in the response told the operator which of those two
-/// things they had running.
-#[tokio::test]
-async fn test_admin_load_rejects_mistyped_client_auth_field() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile(
-        "/__ready_client_auth_typo",
-        "still-ready",
-    ));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let document = r#"{"servers":[{"name":"mtls.example.com","tls":{"auto":true,"client_auth":{"modde":"require_and_verify","trust_pool":{"provider":"system"}}},"routes":[{"path":"/*","handler":{"type":"respond","status":200}}]}]}"#;
-    let response = client
-        .post(server.admin_url("/load"))
-        .header("Content-Type", "application/json")
-        .body(document)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-    let body = response.text().await.unwrap();
-    assert!(
-        body.contains("unknown field `modde`"),
-        "error must name the field the operator mistyped; got: {body}"
-    );
-
-    // 🧭 The running configuration is untouched, so a refused load leaves the
-    // previous policy in force rather than a half-applied one.
-    let response = client
-        .get(server.url(0, "/__ready_client_auth_typo"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "still-ready");
-}
-
-/// 🧭 Caddy-style config traversal: GET/POST/PUT/PATCH/DELETE on
-/// `/config/<path>` mutate the active document and the running listener.
-#[tokio::test]
-async fn test_admin_config_traversal_end_to_end() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_traversal", "initial"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-    let readiness_path = server.readiness_path.clone();
-    let readiness_token = server.readiness_token.clone();
-    let body_path = "/config/servers/0/routes/0/handler/body";
-
-    // 📖 GET resolves a node through object keys and array indices.
-    let resp = client
-        .get(server.admin_url(body_path))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        resp.json::<serde_json::Value>().await.unwrap(),
-        serde_json::Value::String(readiness_token.clone())
-    );
-
-    // 📤 POST upserts the body and the running server answers it.
-    let resp = client
-        .post(server.admin_url(body_path))
-        .json(&serde_json::json!("traversed"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let resp = client
-        .get(server.url(0, &readiness_path))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.text().await.unwrap(), "traversed");
-
-    // 🔁 PATCH replaces an existing node.
-    let resp = client
-        .patch(server.admin_url(body_path))
-        .json(&serde_json::json!("patched"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let resp = client
-        .get(server.url(0, &readiness_path))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.text().await.unwrap(), "patched");
-
-    // 🚫 PUT refuses an existing node and creates a missing one.
-    let resp = client
-        .put(server.admin_url(body_path))
-        .json(&serde_json::json!("nope"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
-    let resp = client
-        .put(server.admin_url("/config/servers/0/extra"))
-        .json(&serde_json::json!(true))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let resp = client
-        .get(server.admin_url("/config/servers/0/extra"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        resp.json::<serde_json::Value>().await.unwrap(),
-        serde_json::json!(true)
-    );
-
-    // 🗑️ DELETE removes it; reads of missing paths return null.
-    let resp = client
-        .delete(server.admin_url("/config/servers/0/extra"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let resp = client
-        .get(server.admin_url("/config/servers/0/extra"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        resp.json::<serde_json::Value>().await.unwrap(),
-        serde_json::Value::Null
-    );
-    let resp = client
-        .get(server.admin_url("/config/servers/0/nope"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        resp.json::<serde_json::Value>().await.unwrap(),
-        serde_json::Value::Null
-    );
-
-    // 🛡️ A malformed mutation rolls back; the running server stays patched.
-    let resp = client
-        .post(server.admin_url(body_path))
-        .json(&serde_json::json!({"not": "a string"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
-    let resp = client
-        .get(server.url(0, &readiness_path))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.text().await.unwrap(), "patched");
-}
-
-/// 🧭 POST with a trailing `...` appends every element of an array body.
-#[tokio::test]
-async fn test_admin_config_traversal_expand_appends() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_expand", "expand"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let route = serde_json::json!({
-        "path": "/extra",
-        "handler": {"type": "respond", "status": 200, "body": "extra"}
-    });
-    let resp = client
-        .post(server.admin_url("/config/servers/0/routes/..."))
-        .json(&serde_json::json!([route]))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-
-    let resp = client.get(server.url(0, "/extra")).send().await.unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(resp.text().await.unwrap(), "extra");
-}
-
-/// 🚫 A traversal that changes listener topology is refused wholesale.
-#[tokio::test]
-async fn test_admin_config_traversal_new_listener_rolls_back() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_rb", "rb"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    // 🚫 No new socket is attempted: all H1, H2, H3, and TLS topology
-    // changes are explicitly restart-required and roll the document back.
-    let new_listener_port = free_port();
-    let new_server =
-        serde_json::json!({"listen": [format!("127.0.0.1:{new_listener_port}")], "routes": []});
-    let resp = client
-        .post(server.admin_url("/config/servers/..."))
-        .json(&serde_json::json!([new_server]))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
-    let refusal = resp.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-    // 🧭 The refused document must not have taken the socket it named — the
-    // contract, rather than the kernel's opinion of a low port.
-    assert!(
-        port_is_free(new_listener_port),
-        "a restart-required transaction must not bind its proposed listener"
-    );
-
-    // 🧭 The document and the running server are both unchanged.
-    let resp = client
-        .get(server.admin_url("/config/servers"))
-        .send()
-        .await
-        .unwrap();
-    let servers = resp.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(servers.as_array().unwrap().len(), 1);
-    let resp = client
-        .get(server.url(0, "/__ready_rb"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.text().await.unwrap(), "rb");
-}
-
-/// 🚫 `/load` rejects listener topology changes without autosaving them.
-#[tokio::test]
-async fn test_admin_load_marks_listener_topology_restart_required() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_dyn", "dyn"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    // 🔓 Find a free port for the runtime-created listener.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let new_addr = probe.local_addr().unwrap();
-    drop(probe);
-    let admin_listen = server.admin_address.unwrap().to_string();
-
-    let document = serde_json::json!({
-        "admin": {"enabled": true, "listen": admin_listen},
-        "servers": [
-            {"listen": [server.address(0).to_string()],
-             "routes": [{"path": "/*", "handler": {"type": "respond", "status": 200, "body": "old"}}]},
-            {"listen": [new_addr.to_string()],
-             "routes": [{"path": "/*", "handler": {"type": "respond", "status": 200, "body": "new"}}]}
-        ]
-    });
-    let resp = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
-    let refusal = resp.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-
-    // 🧭 Neither the active route nor the autosave may contain a rejected
-    // transaction, and the proposed socket must remain unbound by Pingclair.
-    let old = client
-        .get(server.url(0, "/__ready_dyn"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(old.text().await.unwrap(), "dyn");
-    assert!(
-        std::net::TcpListener::bind(new_addr).is_ok(),
-        "a restart-required transaction must not bind its proposed listener"
-    );
-    assert!(!server._temp_dir.path().join("tls/autosave.json").exists());
-
-    // 🔐 The same restart boundary covers a proposed TLS listener: it
-    // cannot start only TCP/ALPN while omitting its H3 and handshake policy.
-    let mut tls_document = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
-    tls_document["servers"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "name": "new.secure.test",
-            "names": ["new.secure.test"],
-            "listen": [new_addr.to_string()],
-            "tls": {"internal": true, "http3": true},
-            "routes": [{"path": "/*", "handler": {"type": "respond", "status": 200, "body": "tls-new"}}]
-        }));
-    let response = client
-        .post(server.admin_url("/load"))
-        .json(&tls_document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
-    let refusal = response.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-
-    let reason = refusal["error"].as_str().unwrap_or_default();
-    assert!(
-        ["H1", "H2", "H3", "TLS"]
-            .into_iter()
-            .all(|protocol| reason.contains(protocol)),
-        "the restart response must name every transport being kept together: {reason}"
-    );
-    assert!(!server._temp_dir.path().join("tls/autosave.json").exists());
-}
-
-/// 🧹 Whole-document Admin replacement deletes virtual hosts, not only routes.
-#[tokio::test]
-async fn test_admin_load_removes_a_virtual_host_from_shared_listener() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_hosts", "hosts"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-    let mut document = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
-    let address = server.address(0).to_string();
-    document["servers"] = serde_json::json!([
-        {
-            "name": "kept.test",
-            "names": ["kept.test"],
-            "listen": [address],
-            "routes": [{"path": "/*", "handler": {"type": "respond", "status": 200, "body": "kept"}}]
-        },
-        {
-            "name": "gone.test",
-            "names": ["gone.test"],
-            "listen": [server.address(0).to_string()],
-            "routes": [{"path": "/*", "handler": {"type": "respond", "status": 200, "body": "gone"}}]
-        }
-    ]);
-    let loaded = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(loaded.status(), reqwest::StatusCode::OK);
-    let gone = client
-        .get(server.url(0, "/"))
-        .header("Host", "gone.test")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(gone.text().await.unwrap(), "gone");
-
-    document["servers"].as_array_mut().unwrap().pop();
-    let loaded = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(loaded.status(), reqwest::StatusCode::OK);
-
-    let gone = client
-        .get(server.url(0, "/"))
-        .header("Host", "gone.test")
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(gone.text().await.unwrap(), "gone");
-    let kept = client
-        .get(server.url(0, "/"))
-        .header("Host", "kept.test")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(kept.text().await.unwrap(), "kept");
-}
-
-/// 🔐 Admin key rotation and disablement apply to the next request.
-#[tokio::test]
-async fn test_admin_load_rotates_key_and_disables_the_active_listener() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_admin_policy", "policy"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-    let mut document = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
-
-    document["admin"]["api_key"] = serde_json::json!("old-key");
-    let rotated = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rotated.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        client
-            .get(server.admin_url("/config"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
-
-    document["admin"]["api_key"] = serde_json::json!("new-key");
-    let rotated = client
-        .post(server.admin_url("/load"))
-        .bearer_auth("old-key")
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rotated.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        client
-            .get(server.admin_url("/config"))
-            .bearer_auth("old-key")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        client
-            .get(server.admin_url("/config"))
-            .bearer_auth("new-key")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::OK
-    );
-
-    let allowed_origin = format!("http://{}", server.admin_address.unwrap());
-    document["admin"]["origins"] = serde_json::json!([allowed_origin.clone()]);
-    document["admin"]["enforce_origin"] = serde_json::json!(true);
-    let origins_changed = client
-        .post(server.admin_url("/load"))
-        .bearer_auth("new-key")
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(origins_changed.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        client
-            .get(server.admin_url("/config"))
-            .bearer_auth("new-key")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        client
-            .get(server.admin_url("/config"))
-            .bearer_auth("new-key")
-            .header("Origin", &allowed_origin)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::OK
-    );
-
-    document["admin"]["enabled"] = serde_json::json!(false);
-    let disabled = client
-        .post(server.admin_url("/load"))
-        .bearer_auth("new-key")
-        .header("Origin", &allowed_origin)
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(disabled.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        client
-            .get(server.admin_url("/health"))
-            .bearer_auth("new-key")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::SERVICE_UNAVAILABLE
-    );
-}
-
 /// 🧭 `adapt -c -` and `validate -` read the config from stdin, like Caddy.
 #[test]
 fn cli_adapt_and_validate_read_stdin() {
@@ -8185,112 +7087,6 @@ async fn test_cli_respond_serves_body() {
     let _ = child.wait();
 }
 
-/// 🧪 `pingclair reload` pushes a config through the Admin API.
-#[tokio::test]
-async fn test_cli_reload_uses_admin_api() {
-    use std::process::Command;
-
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_cli_reload", "before"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-
-    let dir = tempfile::tempdir().unwrap();
-    let caddyfile = dir.path().join("Caddyfile");
-    std::fs::write(
-        &caddyfile,
-        format!(
-            "http://{} {{\n    respond \"after-cli\"\n}}\n",
-            server.address(0)
-        ),
-    )
-    .unwrap();
-    let admin = server.admin_address.unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_pingclair"))
-        .args([
-            "reload",
-            "--config",
-            caddyfile.to_str().unwrap(),
-            "--address",
-            &admin.to_string(),
-        ])
-        .status()
-        .expect("reload must run");
-    assert!(status.success());
-
-    let client = no_proxy_client();
-    let resp = client.get(server.url(0, "/anything")).send().await.unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(resp.text().await.unwrap(), "after-cli");
-}
-
-/// 🧪 `pingclair start` and `stop` manage a background process.
-#[tokio::test]
-async fn test_cli_start_and_stop() {
-    use std::process::Command;
-
-    let dir = tempfile::tempdir().unwrap();
-    let site_probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let site_addr = site_probe.local_addr().unwrap();
-    let admin_probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let admin_addr = admin_probe.local_addr().unwrap();
-    drop(site_probe);
-    drop(admin_probe);
-
-    let config_path = dir.path().join("Pingclairfile");
-    std::fs::write(
-        &config_path,
-        format!(
-            "{{\n    admin {admin_addr}\n}}\n:{} {{\n    respond \"started\"\n}}\n",
-            site_addr.port()
-        ),
-    )
-    .unwrap();
-    let tls = dir.path().join("tls");
-    std::fs::create_dir_all(&tls).unwrap();
-
-    let status = Command::new(env!("CARGO_BIN_EXE_pingclair"))
-        .args(["start", "--config", config_path.to_str().unwrap()])
-        .env("PINGCLAIR_TLS_STORE", &tls)
-        .status()
-        .expect("start must run");
-    assert!(status.success());
-
-    let client = no_proxy_client();
-    let url = format!("http://{site_addr}/");
-    let mut started = false;
-    for _ in 0..50 {
-        if client
-            .get(&url)
-            .send()
-            .await
-            .map(|response| response.status() == reqwest::StatusCode::OK)
-            .unwrap_or(false)
-        {
-            started = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(started, "background server did not come up");
-
-    let status = Command::new(env!("CARGO_BIN_EXE_pingclair"))
-        .args(["stop", "--address", &admin_addr.to_string()])
-        .env("PINGCLAIR_TLS_STORE", &tls)
-        .status()
-        .expect("stop must run");
-    assert!(status.success());
-
-    let mut stopped = false;
-    for _ in 0..30 {
-        if client.get(&url).send().await.is_err() {
-            stopped = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(stopped, "background server must stop");
-}
-
 /// 👀 `run --watch` reloads after the config file changes.
 #[cfg(unix)]
 #[tokio::test]
@@ -8535,227 +7331,6 @@ async fn test_file_server_charset_and_vary() {
     let _ = child.wait();
 }
 
-/// 🧭 `/load` accepts a Caddyfile when the client sends `text/caddyfile`.
-#[tokio::test]
-async fn test_admin_load_accepts_caddyfile_content_type() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_adapter", "adapter"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let listen = server.address(0).to_string();
-    let caddyfile = format!("http://{listen} {{\n    respond \"adapted-ok\"\n}}\n");
-    let resp = client
-        .post(server.admin_url("/load"))
-        .header("Content-Type", "text/caddyfile")
-        .body(caddyfile)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-
-    let resp = client.get(server.url(0, "/anything")).send().await.unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(resp.text().await.unwrap(), "adapted-ok");
-}
-
-/// 🏷️ `@id` tags turn long traversal paths into `/id/<name>` shortcuts.
-#[tokio::test]
-async fn test_admin_id_tags_end_to_end() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_id", "id"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    // 🏷️ Tag the readiness handler object.
-    let resp = client
-        .post(server.admin_url("/config/servers/0/routes/0/handler/@id"))
-        .json(&serde_json::json!("msg"))
-        .send()
-        .await
-        .unwrap();
-    let status = resp.status();
-    let body = resp.text().await.unwrap();
-    println!("TAG POST status={status} body={body}");
-    assert_eq!(status, reqwest::StatusCode::OK, "body: {body}");
-
-    // 📖 Read the whole object through the tag.
-    let resp = client
-        .get(server.admin_url("/id/msg"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let node = resp.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(node["type"], "respond");
-
-    // ✍️ Mutate a nested field through the tag.
-    let resp = client
-        .post(server.admin_url("/id/msg/body"))
-        .json(&serde_json::json!("id-ok"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let resp = client
-        .get(server.url(0, &server.readiness_path))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.text().await.unwrap(), "id-ok");
-
-    // 🗑️ Removing the tag makes `/id/msg` 404 while the handler survives.
-    let resp = client
-        .delete(server.admin_url("/id/msg/@id"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let resp = client
-        .get(server.admin_url("/id/msg"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
-}
-
-/// 💾 API changes autosave; `run --resume` restores them after a restart.
-#[tokio::test]
-async fn test_admin_autosave_and_resume() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_save", "save"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let document = serde_json::json!({
-        "admin": {"enabled": true, "listen": server.admin_address.unwrap().to_string()},
-        "servers": [{
-            "listen": [server.address(0).to_string()],
-            "routes": [{
-                "path": "/__resumed",
-                "handler": {"type": "respond", "status": 200, "body": "resumed-ok"}
-            }]
-        }]
-    });
-    let resp = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-
-    let autosave = server._temp_dir.path().join("tls/autosave.json");
-    assert!(autosave.is_file(), "autosave must exist after /load");
-
-    // 🔐 The autosaved document is a secret: it carries the admin key and any
-    // DNS credentials the configuration named. `std::fs::write` would have made
-    // it `0666 & !umask` — `0644` under the ordinary default — so every local
-    // user could read the key for as long as the file existed.
-    //
-    // 🧭 Asserted on the *real* file written by the *real* binary rather than on
-    // the writer in isolation, because the defect was not in the writer: it was
-    // that this path did not use one.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&autosave).unwrap().permissions().mode() & 0o777;
-        assert_eq!(
-            mode, 0o600,
-            "the autosaved document holds the admin key and must not be readable \
-             beyond its owner; got mode {mode:o}"
-        );
-        // 🧬 And no temporary file left behind — the old writer used a fixed
-        // `<path>.tmp`, which both collided between writers and could survive a
-        // failure with the secret in it at whatever mode the umask gave.
-        let leftovers: Vec<_> = std::fs::read_dir(server._temp_dir.path().join("tls"))
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains(".tmp"))
-            .collect();
-        assert!(
-            leftovers.is_empty(),
-            "a temporary file survived the autosave: {leftovers:?}"
-        );
-    }
-    let listen_addr = server.address(0);
-    let tls_dir = server._temp_dir.path().join("tls");
-    server.stop();
-
-    // 🚀 A nonexistent config path proves `--resume` wins over the file.
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_pingclair"))
-        .args(["run", "--resume", "does-not-exist.conf"])
-        .env("PINGCLAIR_TLS_STORE", &tls_dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn resumed server");
-
-    let url = format!("http://{listen_addr}/__resumed");
-    let client = no_proxy_client();
-    let mut ready = false;
-    for _ in 0..50 {
-        if client
-            .get(&url)
-            .send()
-            .await
-            .map(|response| response.status() == reqwest::StatusCode::OK)
-            .unwrap_or(false)
-        {
-            ready = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    assert!(ready, "resumed server did not come up");
-    let resp = client.get(&url).send().await.unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(resp.text().await.unwrap(), "resumed-ok");
-
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// 🛑 `POST /stop` answers 200 first, then the process exits gracefully.
-#[tokio::test]
-async fn test_admin_stop_returns_response_then_exits() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_stop", "stop"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let resp = client.post(server.admin_url("/stop")).send().await.unwrap();
-    // 🔍 A wrong status here has previously meant "something else owns this
-    // port", not "/stop is broken". Print the child's own output before the
-    // assertion fires, or the failure says only `404 != 200` and the next
-    // reader has to reproduce a race to learn anything.
-    if resp.status() != reqwest::StatusCode::OK {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!("❌ POST /stop answered {status} with body: {body}");
-        eprintln!("🔌 Admin address under test: {:?}", server.admin_address);
-        eprintln!(
-            "🏃 Child still running: {:?}",
-            server.exit_status().is_none()
-        );
-        server.print_diagnostics();
-        panic!("POST /stop answered {status}, expected 200");
-    }
-
-    let mut exited = false;
-    for _ in 0..30 {
-        if server.process.try_wait().unwrap().is_some() {
-            exited = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if !exited {
-        server.print_diagnostics();
-    }
-    assert!(exited, "server did not exit after /stop");
-}
-
 /// 🔔 SIGUSR1 reloads compatible policy and rejects process-wide changes.
 ///
 /// SIGHUP remains ignored (Caddy semantics). A global change must leave the
@@ -8886,8 +7461,15 @@ async fn test_signal_reload_rejects_global_changes_then_applies_compatible_confi
 #[cfg(unix)]
 #[tokio::test]
 async fn test_sigquit_exits_with_code_2() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_quit", "quit"));
+    let mut server = TestServer::new_pingclairfile(
+        r#"
+        http://__PINGCLAIR_TEST_LISTEN__ {
+            @readiness path __PINGCLAIR_TEST_READINESS_PATH__
+            respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
+            respond "ok"
+        }
+        "#,
+    );
     assert!(server.wait_until_ready().await, "server failed to start");
 
     let status = std::process::Command::new("kill")
@@ -8906,50 +7488,6 @@ async fn test_sigquit_exits_with_code_2() {
     }
     let exit = exit.expect("process must exit on SIGQUIT");
     assert_eq!(exit.code(), Some(2));
-}
-
-/// 🚫 After an Admin API change, SIGUSR1 reloads are disabled (Caddy).
-#[cfg(unix)]
-#[tokio::test]
-async fn test_api_change_disables_signal_reload() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_apichange", "api"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    // ✍️ Change the body through the Admin API.
-    let resp = client
-        .post(server.admin_url("/config/servers/0/routes/0/handler/body"))
-        .json(&serde_json::json!("api-changed"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-
-    // ✍️ Edit the config file so a (wrongly allowed) reload would be visible.
-    let config_path = server._temp_dir.path().join("Pingclairfile");
-    let updated = std::fs::read_to_string(&config_path)
-        .unwrap()
-        .replace(&server.readiness_token, "file-changed");
-    std::fs::write(&config_path, updated).unwrap();
-
-    let status = std::process::Command::new("kill")
-        .args(["-USR1", &server.process.id().to_string()])
-        .status()
-        .expect("kill must run");
-    assert!(status.success());
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let resp = client
-        .get(server.url(0, &server.readiness_path))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        resp.text().await.unwrap(),
-        "api-changed",
-        "signal reload must be disabled after API changes"
-    );
 }
 
 /// 🔁 SIGUSR1 replaces a respond route with a file_server route; the reload
@@ -9175,322 +7713,6 @@ async fn test_signal_reload_removes_a_virtual_host_from_shared_listener() {
             .await
             .unwrap(),
         "kept"
-    );
-}
-
-/// 🛠️ Starts a server with the Admin API enabled and one readiness route.
-///
-/// These tests drive the real Admin socket rather than calling
-/// `validate_config` directly. That distinction is the whole point: the
-/// function always rejected these configurations, and the *path* did not
-/// call the function.
-fn admin_test_pingclairfile(readiness_path: &str, readiness_token: &str) -> String {
-    format!(
-        r#"
-        {{
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
-        }}
-
-        http://__PINGCLAIR_TEST_LISTEN__ {{
-            @process_readiness path __PINGCLAIR_TEST_READINESS_PATH__
-            respond @process_readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-
-            @fixture_readiness path {readiness_path}
-            respond @fixture_readiness "{readiness_token}"
-        }}
-        "#
-    )
-}
-
-/// 🚫 A legacy JSON `"type": "plugin"` handler must be refused at the Admin door.
-///
-/// `HandlerConfig::Plugin` and `pingclair-plugin` were removed so the core
-/// config model no longer carries an unimplemented extension point: JSON
-/// payloads naming `"type": "plugin"` fail deserialization at the Admin boundary
-/// with HTTP 400 and leave the running configuration untouched.
-#[tokio::test]
-async fn test_admin_rejects_a_config_naming_an_unimplemented_plugin() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile(
-        "/__ready_plugin",
-        "ready-plugin-token",
-    ));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let poisoned = serde_json::json!({
-        "listen": [server.address(0).to_string()],
-        "routes": [{
-            "path": "/*",
-            "handler": { "type": "plugin", "name": "totally-fictional", "args": [] }
-        }]
-    });
-
-    let response = client
-        .post(server.admin_url("/config/0"))
-        .json(&poisoned)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(
-        response.status(),
-        400,
-        "a plugin handler must fail closed, not install as a silent no-op"
-    );
-    let body = response.text().await.unwrap();
-    assert!(
-        body.contains("plugin"),
-        "the rejection must name the offending handler, got: {body}"
-    );
-
-    // 🛡️ The rejection must also leave the running configuration untouched.
-    let still_serving = client
-        .get(server.url(0, "/__ready_plugin"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(still_serving.status(), 200);
-    assert_eq!(still_serving.text().await.unwrap(), "ready-plugin-token");
-}
-
-/// 🛡️ The Admin door runs the same safety rules as a Pingclairfile.
-///
-/// `validate_config` rejected a retry policy of 999 attempts all along. The
-/// Admin API just never asked it, so the one interface reachable over a socket
-/// was the one with no rules.
-#[tokio::test]
-async fn test_admin_runs_the_canonical_validator_on_posted_config() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile(
-        "/__ready_retry",
-        "ready-retry-token",
-    ));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let unsafe_retry = serde_json::json!({
-        "listen": [server.address(0).to_string()],
-        "routes": [{
-            "path": "/*",
-            "handler": {
-                "type": "reverse_proxy",
-                "upstreams": ["http://127.0.0.1:9"],
-                "retry": { "max_attempts": 999 }
-            }
-        }]
-    });
-
-    let response = client
-        .post(server.admin_url("/config/0"))
-        .json(&unsafe_retry)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 400);
-
-    // 🚫 Legacy JSON may still deserialize the old field, but Admin validation
-    // must reject an option the resolver transport cannot honor exactly.
-    let unsupported_dynamic_dns = serde_json::json!({
-        "listen": [server.address(0).to_string()],
-        "routes": [{
-            "path": "/*",
-            "handler": {
-                "type": "reverse_proxy",
-                "upstreams": [],
-                "dynamic_upstream": {
-                    "A": {
-                        "name": "app.example.test",
-                        "port": 8080,
-                        "resolvers": ["127.0.0.1"],
-                        "fallback_delay_ms": 300
-                    }
-                }
-            }
-        }]
-    });
-    let response = client
-        .post(server.admin_url("/config/0"))
-        .json(&unsupported_dynamic_dns)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 400);
-    let body = response.text().await.unwrap();
-    assert!(
-        body.contains("dial_fallback_delay"),
-        "the canonical validator must name the unsupported option: {body}"
-    );
-
-    let still_serving = client
-        .get(server.url(0, "/__ready_retry"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(still_serving.status(), 200);
-}
-
-/// 🧭 A config naming another listener applies nothing at all.
-///
-/// The old loop applied per listener as it walked the list, so a config naming
-/// a live address and a bogus one left the first on the new settings and the
-/// second on the old — a half-applied state that was never reported.
-#[tokio::test]
-async fn test_admin_config_for_an_unknown_listener_applies_nothing() {
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile(
-        "/__ready_partial",
-        "ready-partial-token",
-    ));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let new_listener_port = free_port();
-    let half_valid = serde_json::json!({
-        "listen": [server.address(0).to_string(), format!("127.0.0.1:{new_listener_port}")],
-        "routes": [{
-            "path": "/*",
-            "handler": { "type": "respond", "status": 200, "body": "should-never-apply" }
-        }]
-    });
-
-    let response = client
-        .post(server.admin_url("/config/0"))
-        .json(&half_valid)
-        .send()
-        .await
-        .unwrap();
-    // 🚫 The second address changes transport topology, so it is rejected
-    // as restart-required before any route can be half-applied.
-    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
-    let refusal = response.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-
-    // 🧭 The refused document must not have taken the socket it named — the
-    // contract, rather than the kernel's opinion of a low port.
-    assert!(
-        port_is_free(new_listener_port),
-        "a restart-required transaction must not bind its proposed listener"
-    );
-
-    // 🛡️ The live listener named first must not have been rewritten.
-    let untouched = client
-        .get(server.url(0, "/__ready_partial"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(untouched.status(), 200);
-    assert_eq!(untouched.text().await.unwrap(), "ready-partial-token");
-}
-
-/// 🧱 An oversized body is refused, and the process survives it.
-///
-/// The old code read the body with `req.collect().await.unwrap()` and had no
-/// ceiling at all. This asserts the limit answers 413 — and, just as
-/// importantly, that the server is still alive afterwards to answer anything.
-#[tokio::test]
-async fn test_admin_rejects_an_oversized_config_body() {
-    let mut server =
-        TestServer::new_pingclairfile(&admin_test_pingclairfile("/__ready_big", "ready-big-token"));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    // 🐘 Two megabytes of valid JSON, over the one-megabyte ceiling.
-    let filler = "x".repeat(2 * 1024 * 1024);
-    let oversized = serde_json::json!({
-        "listen": [server.address(0).to_string()],
-        "routes": [{
-            "path": "/*",
-            "handler": { "type": "respond", "status": 200, "body": filler }
-        }]
-    });
-
-    let response = client
-        .post(server.admin_url("/config/0"))
-        .json(&oversized)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 413);
-
-    let alive = client
-        .get(server.admin_url("/health"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        alive.status(),
-        200,
-        "the admin server must still be running"
-    );
-}
-
-/// 💀 A truncated upload must not take the process down with it.
-///
-/// This is the one that mattered. `panic = "abort"` is set for release builds,
-/// so `unwrap()` on a failed body read aborted the entire server: every
-/// in-flight request on every listener, gone. No malice required — an
-/// authenticated client whose connection dropped mid-upload was enough,
-/// because a truncated body is an `Err`, not a short `Ok`.
-///
-/// A raw socket is used rather than an HTTP client because the point is to
-/// promise a body and then vanish, which a well-behaved client will not do.
-#[tokio::test]
-async fn test_admin_survives_a_client_that_disconnects_mid_body() {
-    use tokio::io::AsyncWriteExt;
-
-    let mut server = TestServer::new_pingclairfile(&admin_test_pingclairfile(
-        "/__ready_abort",
-        "ready-abort-token",
-    ));
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    let admin_address = server
-        .admin_address
-        .expect("this fixture enables the admin API");
-
-    // 🔌 Announce 4096 bytes, send 16, then drop the connection.
-    {
-        let mut socket = tokio::net::TcpStream::connect(admin_address).await.unwrap();
-        socket
-            .write_all(
-                b"POST /config/0 HTTP/1.1\r\n\
-                  Host: localhost\r\n\
-                  Content-Type: application/json\r\n\
-                  Content-Length: 4096\r\n\r\n\
-                  {\"listen\":[\"127",
-            )
-            .await
-            .unwrap();
-        socket.flush().await.unwrap();
-    }
-
-    // 🩺 Liveness alone is not enough to prove this, and assuming it would
-    // make the test worthless. `panic = "abort"` is set only for the release
-    // profile, so in this debug build the old `unwrap()` merely unwound the
-    // connection task and the server stayed up — a liveness check passes
-    // against the very bug it is meant to catch. The panic itself is the
-    // observable that survives both profiles, and it lands on stderr.
-    let alive = client
-        .get(server.admin_url("/health"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        alive.status(),
-        200,
-        "a truncated upload must not abort the process"
-    );
-    let serving = client
-        .get(server.url(0, "/__ready_abort"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(serving.status(), 200, "proxy listeners must still serve");
-
-    let stderr = std::fs::read_to_string(&server.stderr_path).unwrap_or_default();
-    assert!(
-        !stderr.contains("panicked at"),
-        "reading the body panicked; under the release profile's `panic = \\\"abort\\\"` \
-         that is not a dropped connection but the whole server going down. stderr:\n{stderr}"
     );
 }
 
@@ -14187,23 +12409,6 @@ fn presented_server_certificate(address: SocketAddr, sni: &str) -> Vec<u8> {
         .expect("encode server certificate")
 }
 
-/// 🪪 Builds a fresh HTTP/2 client carrying one downstream TLS identity.
-fn mutual_tls_http2_client(
-    address: SocketAddr,
-    certificate_pem: &str,
-    key_pem: &str,
-) -> reqwest::Client {
-    let identity_pem = format!("{certificate_pem}\n{key_pem}");
-    let identity = reqwest::Identity::from_pem(identity_pem.as_bytes()).expect("client identity");
-    reqwest::Client::builder()
-        .no_proxy()
-        .danger_accept_invalid_certs(true)
-        .identity(identity)
-        .resolve("secure.test", address)
-        .build()
-        .expect("HTTP/2 mutual-TLS client")
-}
-
 /// 🔢 The same attempt, with a ceiling on the protocol version.
 ///
 /// TLS 1.2 and TLS 1.3 handle the client certificate in entirely separate code
@@ -14285,41 +12490,6 @@ fn mutual_tls_attempt_capped(
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or_else(|| panic!("no status line in response: {head:?}"));
     MutualTlsOutcome::Status(status)
-}
-
-/// 📨 Reads one Content-Length-framed response without closing the TLS stream.
-fn read_keepalive_response_status(stream: &mut impl Read) -> std::io::Result<u16> {
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        stream.read_exact(&mut byte)?;
-        head.push(byte[0]);
-        if head.len() > 64 * 1024 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "response head exceeded the test limit",
-            ));
-        }
-    }
-    let head = String::from_utf8(head)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing status"))?;
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    let mut body = vec![0u8; content_length];
-    stream.read_exact(&mut body)?;
-    Ok(status)
 }
 
 /// 🧾 A listener carrying one mutual-TLS site next to one ordinary site.
@@ -14404,7 +12574,6 @@ fn reloadable_mutual_tls_fixture() -> (TestServer, TestAuthority, TestAuthority,
     let config = format!(
         r#"
         {{
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
             auto_https off
         }}
 
@@ -14444,258 +12613,6 @@ fn reloadable_mutual_tls_fixture() -> (TestServer, TestAuthority, TestAuthority,
         second,
         material,
     )
-}
-
-/// 📜 A manual certificate changed at the same paths bypasses the old parsed cache.
-#[tokio::test]
-async fn test_admin_load_rotates_manual_certificate_for_the_first_new_connection() {
-    let first = TestAuthority::new("First Server CA");
-    let second = TestAuthority::new("Second Server CA");
-    let (first_cert, first_key) = first.issue(&["rotate.test"]);
-    let (second_cert, second_key) = second.issue(&["rotate.test"]);
-    let expected_second = boring::x509::X509::from_pem(second_cert.as_bytes())
-        .unwrap()
-        .to_der()
-        .unwrap();
-    let material = tempfile::tempdir().expect("certificate material dir");
-    let cert_path = material.path().join("server.pem");
-    let key_path = material.path().join("server.key");
-    std::fs::write(&cert_path, first_cert).expect("write first server certificate");
-    std::fs::write(&key_path, first_key).expect("write first server key");
-
-    let config = format!(
-        r#"
-        {{
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
-            auto_https off
-        }}
-
-        https://rotate.test:__PINGCLAIR_TEST_PORT__ {{
-            tls {{
-                cert {cert}
-                key {key}
-            }}
-
-            @readiness path __PINGCLAIR_TEST_READINESS_PATH__
-            respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-            respond "certificate-rotation"
-        }}
-        "#,
-        cert = cert_path.to_string_lossy(),
-        key = key_path.to_string_lossy(),
-    );
-    let mut server = TestServer::new_pingclairfile(&config);
-    assert!(server.wait_until_tls_ready("rotate.test").await);
-    let address = server.address(0);
-    let initial =
-        tokio::task::spawn_blocking(move || presented_server_certificate(address, "rotate.test"))
-            .await
-            .unwrap();
-    assert_ne!(initial, expected_second);
-
-    // ✍️ Keep the configured paths unchanged so only a policy-generation
-    // cache key can make the newly prepared certificate visible immediately.
-    std::fs::write(&cert_path, second_cert).expect("write second server certificate");
-    std::fs::write(&key_path, second_key).expect("write second server key");
-    let client = no_proxy_client();
-    let document = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
-    let response = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-
-    let rotated =
-        tokio::task::spawn_blocking(move || presented_server_certificate(address, "rotate.test"))
-            .await
-            .unwrap();
-    assert_eq!(
-        rotated, expected_second,
-        "the first post-success connection received a cached old certificate"
-    );
-}
-
-/// 🪪 A successful `/load` rotates the trust pool for the first new connection.
-#[tokio::test]
-async fn test_admin_load_rotates_client_auth_ca_without_stale_admission() {
-    let (mut server, first, second, material) = reloadable_mutual_tls_fixture();
-    assert!(
-        server.wait_until_tls_ready("open.test").await,
-        "server failed to start with reloadable client_auth"
-    );
-    let address = server.address(0);
-    let (first_cert, first_key) = first.issue(&["client.test"]);
-    let (second_cert, second_key) = second.issue(&["client.test"]);
-    let initial = tokio::task::spawn_blocking({
-        let first_cert = first_cert.clone();
-        let first_key = first_key.clone();
-        let second_cert = second_cert.clone();
-        let second_key = second_key.clone();
-        move || {
-            (
-                mutual_tls_attempt(
-                    address,
-                    "secure.test",
-                    "secure.test",
-                    Some((&first_cert, &first_key)),
-                ),
-                mutual_tls_attempt(
-                    address,
-                    "secure.test",
-                    "secure.test",
-                    Some((&second_cert, &second_key)),
-                ),
-            )
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(initial.0, MutualTlsOutcome::Status(200));
-    assert_eq!(initial.1, MutualTlsOutcome::HandshakeRejected);
-
-    // 🛣️ HTTP/2 negotiates through the same TCP acceptor, but asserting ALPN
-    // here prevents the H1 regression above from standing in for that path.
-    let secure_url = format!("https://secure.test:{}/probe", address.port());
-    let first_h2 = mutual_tls_http2_client(address, &first_cert, &first_key)
-        .get(&secure_url)
-        .send()
-        .await
-        .expect("the first CA must admit an H2 client");
-    assert_eq!(first_h2.status(), reqwest::StatusCode::OK);
-    assert_eq!(first_h2.version(), reqwest::Version::HTTP_2);
-    assert!(
-        mutual_tls_http2_client(address, &second_cert, &second_key)
-            .get(&secure_url)
-            .send()
-            .await
-            .is_err(),
-        "the second CA admitted an H2 connection before publication"
-    );
-
-    // 🔌 Keep one CA1-authenticated connection alive across publication.
-    // Its second request must be refused by the listener generation check,
-    // even though no new TLS handshake occurs.
-    let (connected_tx, connected_rx) = tokio::sync::oneshot::channel();
-    let (rotated_tx, rotated_rx) = std::sync::mpsc::channel();
-    let persistent_cert = first_cert.clone();
-    let persistent_key = first_key.clone();
-    let stale_connection = tokio::task::spawn_blocking(move || {
-        use pingora_core::tls::ssl::{SslConnector, SslMethod, SslVerifyMode};
-
-        let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
-        builder.set_verify(SslVerifyMode::NONE);
-        let certificate = boring::x509::X509::from_pem(persistent_cert.as_bytes()).unwrap();
-        let key = boring::pkey::PKey::private_key_from_pem(persistent_key.as_bytes()).unwrap();
-        builder.set_certificate(&certificate).unwrap();
-        builder.set_private_key(&key).unwrap();
-        let connector = builder.build();
-        let stream = std::net::TcpStream::connect(address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut stream = connector
-            .configure()
-            .unwrap()
-            .verify_hostname(false)
-            .connect("secure.test", stream)
-            .unwrap();
-        stream
-            .write_all(
-                b"GET /probe HTTP/1.1\r\nHost: secure.test\r\nConnection: keep-alive\r\n\r\n",
-            )
-            .unwrap();
-        let first_status = read_keepalive_response_status(&mut stream).unwrap();
-        connected_tx.send(first_status).unwrap();
-        rotated_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        stream
-            .write_all(b"GET /probe HTTP/1.1\r\nHost: secure.test\r\nConnection: close\r\n\r\n")
-            .unwrap();
-        read_keepalive_response_status(&mut stream)
-    });
-    assert_eq!(connected_rx.await.unwrap(), 200);
-
-    let client = no_proxy_client();
-    let mut document = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
-    let secure = document["servers"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|server| server["name"] == "secure.test")
-        .expect("secure site in exported config");
-    secure["tls"]["client_auth"]["trust_pool"]["pem_files"] = serde_json::json!([material
-        .path()
-        .join("second-client-ca.pem")
-        .to_string_lossy()]);
-    let loaded = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(loaded.status(), reqwest::StatusCode::OK);
-    rotated_tx.send(()).unwrap();
-    assert_eq!(
-        stale_connection.await.unwrap().unwrap(),
-        421,
-        "a keep-alive admitted by the old CA remained authorized after rotation"
-    );
-
-    assert!(
-        mutual_tls_http2_client(address, &first_cert, &first_key)
-            .get(&secure_url)
-            .send()
-            .await
-            .is_err(),
-        "the old CA still admitted a fresh H2 connection after publication"
-    );
-    let second_h2 = mutual_tls_http2_client(address, &second_cert, &second_key)
-        .get(&secure_url)
-        .send()
-        .await
-        .expect("the rotated CA must admit the first fresh H2 connection");
-    assert_eq!(second_h2.status(), reqwest::StatusCode::OK);
-    assert_eq!(second_h2.version(), reqwest::Version::HTTP_2);
-
-    let rotated = tokio::task::spawn_blocking(move || {
-        (
-            mutual_tls_attempt(
-                address,
-                "secure.test",
-                "secure.test",
-                Some((&first_cert, &first_key)),
-            ),
-            mutual_tls_attempt(
-                address,
-                "secure.test",
-                "secure.test",
-                Some((&second_cert, &second_key)),
-            ),
-        )
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        rotated.0,
-        MutualTlsOutcome::HandshakeRejected,
-        "the old CA was still accepted after `/load` returned success"
-    );
-    assert_eq!(rotated.1, MutualTlsOutcome::Status(200));
 }
 
 /// 🔔 Signal reload reaches the same client-auth publication transaction.
@@ -14749,74 +12666,6 @@ async fn test_signal_reload_rotates_client_auth_ca_without_stale_admission() {
     .unwrap();
     assert_eq!(outcomes.0, MutualTlsOutcome::HandshakeRejected);
     assert_eq!(outcomes.1, MutualTlsOutcome::Status(200));
-}
-
-/// 🚫 Enabling mTLS on a resumable listener is explicitly restart-required.
-#[tokio::test]
-async fn test_admin_load_rejects_hot_enabling_client_auth() {
-    let authority = TestAuthority::new("Client CA");
-    let (server_cert, server_key) = authority.issue(&["secure.test"]);
-    let material = tempfile::tempdir().expect("certificate material dir");
-    let cert_path = material.path().join("server.pem");
-    let key_path = material.path().join("server.key");
-    let ca_path = material.path().join("client-ca.pem");
-    std::fs::write(&cert_path, server_cert).unwrap();
-    std::fs::write(&key_path, server_key).unwrap();
-    std::fs::write(&ca_path, &authority.ca_pem).unwrap();
-    let config = format!(
-        r#"
-        {{
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__
-            auto_https off
-        }}
-        https://secure.test:__PINGCLAIR_TEST_PORT__ {{
-            tls {{
-                cert {cert}
-                key {key}
-            }}
-            @readiness path __PINGCLAIR_TEST_READINESS_PATH__
-            respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-            respond "open"
-        }}
-        "#,
-        cert = cert_path.to_string_lossy(),
-        key = key_path.to_string_lossy(),
-    );
-    let mut server = TestServer::new_pingclairfile(&config);
-    assert!(server.wait_until_tls_ready("secure.test").await);
-    let address = server.address(0);
-    let client = no_proxy_client();
-    let mut document = client
-        .get(server.admin_url("/config"))
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
-    document["servers"][0]["tls"]["client_auth"] = serde_json::json!({
-        "mode": "require_and_verify",
-        "trust_pool": {"provider": "file", "pem_files": [ca_path.to_string_lossy()]}
-    });
-    let response = client
-        .post(server.admin_url("/load"))
-        .json(&document)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
-    let refusal = response.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(refusal["restart_required"], true);
-    assert!(
-        !server._temp_dir.path().join("tls/autosave.json").exists(),
-        "a restart-required security change must not be autosaved"
-    );
-    let outcome = tokio::task::spawn_blocking(move || {
-        mutual_tls_attempt(address, "secure.test", "secure.test", None)
-    })
-    .await
-    .unwrap();
-    assert_eq!(outcome, MutualTlsOutcome::Status(200));
 }
 
 /// 🪪 `require_and_verify` has to mean all three of its words.
@@ -16108,100 +13957,6 @@ async fn raw_get(address: SocketAddr, target: &str) -> String {
     String::from_utf8_lossy(&read_http1_to_end(&mut stream).await).to_string()
 }
 
-/// 📊 An unauthenticated admin caller must not be able to decide how many
-/// metric series this process holds.
-///
-/// The admin counter was labelled with the raw request path and the raw method,
-/// both copied straight off the wire before authentication ran. So a client that
-/// could reach the listener but not authenticate still got one permanent series
-/// per distinct path it invented — the series outlive the request, the 401 does
-/// not stop them, and nothing bounded the set.
-#[tokio::test]
-async fn test_admin_metric_labels_are_a_fixed_set() {
-    const KEY: &str = "sec013-test-key";
-
-    let config = format!(
-        r#"
-        {{
-            admin __PINGCLAIR_TEST_ADMIN_LISTEN__ {KEY}
-            metrics
-        }}
-
-        :__PINGCLAIR_TEST_PORT__ {{
-            @readiness path __PINGCLAIR_TEST_READINESS_PATH__
-            respond @readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-        }}
-    "#
-    );
-    let mut server = TestServer::new_pingclairfile(&config).with_admin_key(KEY);
-    assert!(server.wait_until_ready().await, "server failed to start");
-    let client = no_proxy_client();
-
-    // 🚫 Sixty distinct paths, none of them a route and none of them
-    // authenticated. Under the old labelling this is sixty series.
-    for index in 0..60 {
-        let refused = client
-            .get(server.admin_url(&format!("/nope/{index}/{index}")))
-            .send()
-            .await
-            .expect("request");
-        assert_eq!(refused.status(), 401, "the probe must not be authorized");
-    }
-
-    // 🚫 …and an extension method, which hyper accepts as a token, so the
-    // `method` label was unbounded on its own terms too.
-    for index in 0..20 {
-        let _ = client
-            .request(
-                reqwest::Method::from_bytes(format!("WIBBLE{index}").as_bytes()).unwrap(),
-                server.admin_url("/config"),
-            )
-            .send()
-            .await;
-    }
-
-    let scrape = client
-        .get(server.admin_url("/metrics"))
-        .header("Authorization", format!("Bearer {KEY}"))
-        .send()
-        .await
-        .expect("request");
-    assert_eq!(scrape.status(), 200);
-    let body = scrape.text().await.unwrap();
-
-    let series: Vec<&str> = body
-        .lines()
-        .filter(|line| line.starts_with("caddy_admin_http_requests_total{"))
-        .collect();
-
-    assert!(
-        !series.is_empty(),
-        "the counter must still record something: {body}"
-    );
-    assert!(
-        series.len() <= 12,
-        "80 synthetic requests produced {} series, so the label set is not bounded:\n{}",
-        series.len(),
-        series.join("\n")
-    );
-
-    // 🎯 …and the counter got *more* useful, not less: the sixty attempts are
-    // one number instead of sixty series each holding 1. A classifier that
-    // answered `unknown` for everything would satisfy the bound above and tell
-    // an operator nothing, so the classes have to be told apart here too.
-    let joined = series.join("\n");
-    for expected in [
-        r#"endpoint="unknown",method="GET",status="401"} 60"#,
-        r#"endpoint="config",method="other",status="401"} 20"#,
-        r#"endpoint="health",method="GET",status="200"#,
-    ] {
-        assert!(
-            joined.contains(expected),
-            "missing {expected}\nin:\n{joined}"
-        );
-    }
-}
-
 /// 🔤 A file whose name is not plain ASCII must be reachable, through both the
 /// bare file server and the `try_files` shape almost every static site uses.
 ///
@@ -16730,19 +14485,12 @@ mod static_sidecar_identity;
 #[path = "integration/cache_streaming_routes.rs"]
 mod cache_streaming_routes;
 
-#[path = "integration/cache_budget_reload.rs"]
-mod cache_budget_reload;
-
 #[path = "integration/cache_age.rs"]
 mod cache_age;
 
 // 🛡️ `bind` restricts a site with an explicit address to its interface.
 #[path = "integration/site_bind.rs"]
 mod site_bind;
-
-// 🛡️ `default_bind` holds for a JSON document posted to the Admin API.
-#[path = "integration/default_bind_json.rs"]
-mod default_bind_json;
 
 // 🔒 Plaintext on the HTTPS port is refused on every entry point.
 #[path = "integration/https_port_plaintext.rs"]

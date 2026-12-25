@@ -13,7 +13,6 @@ fn multi_listener_fixture(blocks: &str) -> String {
         r#"
 {{
     auto_https off
-    admin __PINGCLAIR_TEST_ADMIN_LISTEN__
     grace_period 5s
     layer4 {{
         {blocks}
@@ -312,79 +311,6 @@ async fn tls_matcher_preread_replays_client_hello_after_proxy_v2_and_completes_h
         .unwrap();
 
         backend_task.await.unwrap();
-        server.stop();
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-async fn l4_proxy_protocol_reload_preserves_existing_tunnel_and_applies_to_new_sessions() {
-    timeout(Duration::from_secs(30), async {
-        let first = AsyncListener::bind("127.0.0.1:0").await.unwrap();
-        let second = AsyncListener::bind("127.0.0.1:0").await.unwrap();
-        let routes = format!("route {{\n proxy {}\n }}", first.local_addr().unwrap());
-        let mut server = TestServer::new_pingclairfile(&fixture("", &routes));
-        assert!(server.wait_until_ready().await, "server failed to start");
-
-        // 🔌 Drain the initial readiness probe from `first`.
-        let (mut probe, _) = first.accept().await.unwrap();
-        let mut empty = Vec::new();
-        probe.read_to_end(&mut empty).await.unwrap();
-        assert!(empty.is_empty());
-        drop(probe);
-
-        let address = server.listener_address(0, 1);
-        let mut old = TcpStream::connect(address).await.unwrap();
-        let (mut old_origin, _) = first.accept().await.unwrap();
-        old_origin.write_all(b"old-open").await.unwrap();
-        let mut buf = [0u8; 8];
-        old.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"old-open");
-
-        // 🔁 Reload via Admin API adding `proxy_protocol: "v2"` and switching upstream to `second`.
-        let client = no_proxy_client();
-        let mut doc = client
-            .get(server.admin_url("/config/"))
-            .send()
-            .await
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap();
-        doc["layer4"][0]["routes"][0]["upstream"] =
-            serde_json::json!(second.local_addr().unwrap().to_string());
-        doc["layer4"][0]["routes"][0]["proxy_protocol"] = serde_json::json!("v2");
-        let applied = client
-            .post(server.admin_url("/load"))
-            .json(&doc)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(applied.status(), 200, "{}", applied.text().await.unwrap());
-
-        // 🪪 New connection receives a v2 PROXY header before its payload.
-        let mut new_conn = TcpStream::connect(address).await.unwrap();
-        let new_local = new_conn.local_addr().unwrap();
-        let (mut new_origin, _) = second.accept().await.unwrap();
-        new_conn.write_all(b"new-v2").await.unwrap();
-        new_conn.shutdown().await.unwrap();
-        let mut received = Vec::new();
-        new_origin.read_to_end(&mut received).await.unwrap();
-        assert_eq!(&received[..12], b"\r\n\r\n\0\r\nQUIT\n");
-        assert_eq!(
-            u16::from_be_bytes([received[24], received[25]]),
-            new_local.port()
-        );
-        assert_eq!(&received[28..], b"new-v2");
-
-        // 🛡️ Pre-reload tunnel keeps flowing without any injected header.
-        old.write_all(b"still-raw").await.unwrap();
-        let mut old_got = [0u8; 9];
-        old_origin.read_exact(&mut old_got).await.unwrap();
-        assert_eq!(&old_got, b"still-raw");
-
-        drop((old, old_origin, new_conn, new_origin));
         server.stop();
     })
     .await

@@ -15,7 +15,7 @@
 //! whenever the configuration was not applied. Connections stay confined to
 //! the service UID and root by both `0600` socket permissions and OS peer
 //! credentials (`SO_PEERCRED` / `getpeereid`), completely independent of the
-//! HTTP Admin API (`admin off`).
+//! HTTP control plane.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

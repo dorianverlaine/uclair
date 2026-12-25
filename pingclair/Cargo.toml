@@ -35,7 +35,6 @@ pingclair-proxy = { path = "../pingclair-proxy" }
 pingclair-runtime = { path = "../pingclair-runtime" }
 pingclair-static = { path = "../pingclair-static" }
 pingclair-tls = { path = "../pingclair-tls" }
-pingclair-api = { path = "../pingclair-api" }
 
 # Single TLS stack: BoringSSL everywhere. quiche (HTTP/3) links BoringSSL
 # statically, so Pingora must use its boringssl backend — a second, OpenSSL

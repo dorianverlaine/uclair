@@ -82,8 +82,8 @@ See the [L4 boundaries](docs/guardrails/layer4.md) for syntax and current limits
   the last-known-good configuration when a reload cannot be applied safely.
 - **Operational visibility** — Export Prometheus metrics, structured JSON and
   `format transform` access logs, and route-scoped `trace` inspection without
-  requiring an external module. Standard HTTP and Admin metric
-  families use Caddy's `caddy_*` names; additional runtime metrics retain
+  requiring an external module. Standard HTTP metric families use Caddy's
+  `caddy_*` names; additional runtime metrics retain
   `pingclair_*` names. See the [metric name mapping](CHANGELOG.md#-admin-config-reads-and-metric-names-follow-caddy).
 
 ## 📦 Install
@@ -153,13 +153,6 @@ path counts as a change. Policies that verify against system trust still require
 reconnection on every reload because their lazily loaded roots cannot be compared
 completely at configuration time.
 
-🧩 Ownership of the running configuration moves with the first configuration
-change made through the Admin API's `/load`: while the process is still
-serving the file it started with, `SIGUSR1` reloads that file; after an API
-load the file may no longer describe what is running, so `SIGUSR1` reloads
-are ignored until the process restarts. Keep changing the configuration
-through the Admin API, or restart to hand ownership back to the file.
-
 See the [installation guide](https://pingclair.com/start/install/) for Docker,
 service management, verification, removal, and troubleshooting.
 
@@ -228,13 +221,10 @@ pingclair run Pingclairfile
 ```
 
 Without a path, `run` looks for `Pingclairfile`, then `Caddyfile`, in the working
-directory. If neither exists, it starts with no HTTP sites and only the admin API
-at `127.0.0.1:2019`, matching `caddy run`. `--resume` loads an available admin
-autosave before using the file or empty configuration. Explicit missing paths
-still fail, and `validate` still requires a configuration file or stdin.
-On Unix, an empty process accepts its first plaintext HTTP listener generation
-through `/load`; later loads can update routes on those addresses. First TLS
-listeners and subsequent listener topology changes require a restart.
+directory. If neither exists, `run` fails: Petitclair has no Admin API to keep
+an empty process alive. `validate` still requires a configuration file or
+stdin. Listener topology changes require a restart; a reload can update routes
+on the existing addresses.
 
 Both `run` and `validate` accept a positional path or `--config` / `-c`.
 Use `--adapter caddyfile` or `--adapter json` to override the filename extension;
@@ -295,8 +285,8 @@ host.
 
 Unicode internationalized domain names (IDNs) and `*.` wildcards are normalized
 once at load and validation time into lowercase ASCII A-labels (`xn--...`)
-across site names, `@host` matchers, TLS certificates, `cors` and `admin`
-origins, `access_control` referer rules, upstreams, and Layer 4 (`tls sni`,
+across site names, `@host` matchers, TLS certificates, `cors` origins,
+`access_control` referer rules, upstreams, and Layer 4 (`tls sni`,
 static upstreams, `dynamic a`). Malformed IDNA labels fail validation rather
 than loading unnormalized:
 

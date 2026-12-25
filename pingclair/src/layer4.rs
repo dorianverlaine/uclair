@@ -47,7 +47,7 @@ impl Runtime {
     }
 }
 
-/// 🛡️ Checks effective HTTP companions and Admin before resolving any upstream.
+/// 🛡️ Checks effective HTTP companions before resolving any upstream.
 pub(crate) fn prepare(
     config: &PingclairConfig,
     current: &Runtime,
@@ -56,12 +56,6 @@ pub(crate) fn prepare(
     let mut occupied: Vec<SocketAddr> = http_addresses
         .filter_map(|address| address.parse().ok())
         .collect();
-    if let Some(admin) = &config.admin
-        && admin.enabled
-        && let Some(address) = pingclair_core::config::parse_listen_addr(&admin.listen)
-    {
-        occupied.push(address);
-    }
     for listener in &config.layer4 {
         let address = normalize_listen_addr(&listener.listen);
         let socket: SocketAddr = address

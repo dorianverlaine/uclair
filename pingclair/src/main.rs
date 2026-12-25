@@ -19,7 +19,7 @@
 //! | --- | --- |
 //! | [`cli`] | Every flag, default, and help string — the contract with the operator. |
 //! | [`cli::dispatch`] | What each subcommand does. One arm each. |
-//! | [`cli::admin`] | The subcommands that reach outside this process: the admin client, the system trust store. |
+//! | [`cli::trust`] | The subcommands that reach outside this process into the system trust store. |
 //! | [`cli::service`] | `pingclair service …`, `systemctl` management and synchronous control reloads. |
 //! | [`control`] | Synchronous Unix control socket for systemd `ExecReload=` (`service apply-reload`). |
 //! | [`run`] | Everything between a compiled configuration and a serving process. |

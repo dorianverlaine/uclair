@@ -26,20 +26,20 @@ fn a_global_option_declared_twice_is_refused_with_both_names() {
     let first = write(
         dir.path(),
         "00-admin.pingclair",
-        "{\n    admin 127.0.0.1:2019\n}\n",
+        "{\n    grace_period 5s\n}\n",
     );
     let second = write(
         dir.path(),
         "10-admin.pingclair",
-        "{\n    admin 127.0.0.1:2020\n}\n",
+        "{\n    grace_period 6s\n}\n",
     );
     let error = pingclair_config::compile_multiple_files(&[first, second])
-        .expect_err("two files may not both name an admin endpoint")
+        .expect_err("two files may not both name a global option")
         .to_string();
     assert!(error.contains("00-admin.pingclair"), "{error}");
     assert!(error.contains("10-admin.pingclair"), "{error}");
 
-    // …and the same rule covers the options, not just the admin block.
+    // …and the same rule covers the other global options too.
     let dir = tempfile::tempdir().expect("tempdir");
     let one = write(dir.path(), "00-globals.pingclair", "{\n    metrics\n}\n");
     let two = write(dir.path(), "10-globals.pingclair", "{\n    metrics\n}\n");

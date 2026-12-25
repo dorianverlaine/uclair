@@ -8,13 +8,12 @@
 use crate::caddyfile::parser::ast::*;
 use pingclair_core::config::Encoding as CoreEncoding;
 use pingclair_core::config::{
-    AccessControlConfig as CoreAccessControlConfig, AdminConfig,
-    AutoHttpsMode as CoreAutoHttpsMode, BasicAuthAlgorithm as CoreBasicAuthAlgorithm, ConfigText,
-    DnsChallengeConfig, HandlerConfig, HandlerElement as CoreHandlerElement, LoadBalanceConfig,
-    LogConfig, LogFormat as CoreLogFormat, LogOutput as CoreLogOutput, Matcher as CoreMatcher,
-    MatcherCondition, NamedLogConfig, PingclairConfig, ProxyUpstream,
-    RateLimitKey as CoreRateLimitKey, ReverseProxyConfig, RouteConfig, ServerConfig, TextSegment,
-    TlsConfig, default_gzip_types,
+    AccessControlConfig as CoreAccessControlConfig, AutoHttpsMode as CoreAutoHttpsMode,
+    BasicAuthAlgorithm as CoreBasicAuthAlgorithm, ConfigText, DnsChallengeConfig, HandlerConfig,
+    HandlerElement as CoreHandlerElement, LoadBalanceConfig, LogConfig, LogFormat as CoreLogFormat,
+    LogOutput as CoreLogOutput, Matcher as CoreMatcher, MatcherCondition, NamedLogConfig,
+    PingclairConfig, ProxyUpstream, RateLimitKey as CoreRateLimitKey, ReverseProxyConfig,
+    RouteConfig, ServerConfig, TextSegment, TlsConfig, default_gzip_types,
 };
 use pingclair_core::server::{
     MATCHER_PLACEHOLDER_PREFIXES, MATCHER_PLACEHOLDERS, MAX_BCRYPT_COST, argon2id_hash_valid,
@@ -417,17 +416,6 @@ fn compile_global(global: &GlobalBlock, config: &mut PingclairConfig) -> Compile
             AutoHttpsMode::DisableRedirects => CoreMode::DisableRedirects,
             AutoHttpsMode::IgnoreLoadedCerts => CoreMode::IgnoreLoadedCerts,
         };
-    }
-
-    // Set admin API configuration (`admin <listen> [api_key]` / `admin off`)
-    if let Some(admin) = &global.admin {
-        config.admin = Some(AdminConfig {
-            listen: admin.listen.clone(),
-            enabled: admin.enabled,
-            api_key: admin.api_key.as_deref().map(Into::into),
-            origins: admin.origins.clone(),
-            enforce_origin: admin.enforce_origin,
-        });
     }
 
     config.global.trusted_proxies = global.trusted_proxies.clone();
@@ -1596,19 +1584,19 @@ fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
 
 pub fn validate_config(config: &PingclairConfig) -> CompileResult<()> {
     // 🚫 A configuration with nothing to serve is refused here, where `run`,
-    // `validate`, the Admin `/load` endpoint, and a reload all pass, rather
-    // than at startup. The process it used to produce logged a warning and
-    // exited 0, which `Restart=on-failure` reads as a clean stop and
-    // `restart: unless-stopped` reads as a process to restart forever — the
-    // supervisor cannot see the difference between "nothing to do" and "the
-    // configuration file was the wrong one".
+    // `validate`, and a reload all pass, rather than at startup. The process it
+    // used to produce logged a warning and exited 0, which
+    // `Restart=on-failure` reads as a clean stop and `restart:
+    // unless-stopped` reads as a process to restart forever — the supervisor
+    // cannot see the difference between "nothing to do" and "the configuration
+    // file was the wrong one".
     if !config.serves_anything() && !config.global.allow_empty {
         return Err(CompileError::InvalidServer {
-            message: "configuration serves nothing: it has no HTTP site, no L4 listener, and \
-                      no enabled Admin API. A process started from it would exit without ever \
-                      listening, which a supervisor cannot tell apart from a successful stop. \
-                      Add a site or listener, enable the Admin API, or set `allow_empty` \
-                      (global option `{ allow_empty }`) if an idle process is intentional."
+            message: "configuration serves nothing: it has no HTTP site and no L4 listener. \
+                      A process started from it would exit without ever listening, which a \
+                      supervisor cannot tell apart from a successful stop. Add a site or \
+                      listener, or set `allow_empty` (global option `{ allow_empty }`) if an \
+                      idle process is intentional."
                 .to_string(),
         });
     }
@@ -1721,10 +1709,9 @@ pub fn validate_config(config: &PingclairConfig) -> CompileResult<()> {
             }
         }
     }
-    // 🙈 The admin API masks secrets in what it exports. Posting that export
-    // back unchanged would install the placeholder itself as the admin key or
-    // the DNS token — a string anyone can read in this source — so it is
-    // refused, and the message says to put the real value back.
+    // 🙈 A masked config export must not round-trip its placeholder back in as
+    // a real DNS or JWT secret — the string is visible in this source, so it
+    // is refused, and the message says to put the real value back.
     let mut providers = [
         config.global.dns.as_ref(),
         config.global.acme_dns.as_ref().and_then(Option::as_ref),
@@ -1741,40 +1728,22 @@ pub fn validate_config(config: &PingclairConfig) -> CompileResult<()> {
     let masked = |secret: &pingclair_core::config::SecretString| {
         secret.expose() == pingclair_core::config::SecretString::REDACTED
     };
-    if let Some(key) = config
-        .admin
-        .as_ref()
-        .and_then(|admin| admin.api_key.as_ref())
-        && key.expose().trim().is_empty()
-    {
-        return Err(CompileError::InvalidServer {
-            message: "admin api_key is empty; an empty key authenticates nothing meaningfully                       and is usually an unset environment variable. Set a real key or remove                       `api_key` to use the loopback-only default."
-                .to_string(),
-        });
-    }
-    if config
-        .admin
-        .as_ref()
-        .and_then(|admin| admin.api_key.as_ref())
-        .is_some_and(masked)
-        || providers.any(|provider| {
-            provider.arguments.iter().any(masked)
-                || provider.settings.values().any(masked)
-                || provider.env.values().any(masked)
-        })
-        || config.servers.iter().any(|server| {
-            server
-                .routes
-                .iter()
-                .any(|route| handler_carries_masked_jwt_secret(&route.handler, &masked))
-                || server.error_routes.iter().any(|error_route| {
-                    error_route
-                        .handlers
-                        .iter()
-                        .any(|el| handler_carries_masked_jwt_secret(&el.handler, &masked))
-                })
-        })
-    {
+    if providers.any(|provider| {
+        provider.arguments.iter().any(masked)
+            || provider.settings.values().any(masked)
+            || provider.env.values().any(masked)
+    }) || config.servers.iter().any(|server| {
+        server
+            .routes
+            .iter()
+            .any(|route| handler_carries_masked_jwt_secret(&route.handler, &masked))
+            || server.error_routes.iter().any(|error_route| {
+                error_route
+                    .handlers
+                    .iter()
+                    .any(|el| handler_carries_masked_jwt_secret(&el.handler, &masked))
+            })
+    }) {
         return Err(CompileError::InvalidServer {
             message: format!(
                 "a secret is the placeholder `{}` from a masked /config export; \
@@ -1813,28 +1782,6 @@ pub fn validate_config(config: &PingclairConfig) -> CompileResult<()> {
             });
         }
     }
-    // 🚧 An Admin listen address that cannot be parsed is a typo, and a typo has
-    // to be reported here rather than at bind time. It used to reach a
-    // `.parse().expect()` on the Admin startup thread: in release, where the
-    // profile sets `panic = "abort"`, that is the whole process dying over a
-    // setting; in debug it killed only that thread, so the server came up and
-    // served traffic with no Admin API and nothing but one panic line to say so.
-    // 📌 Only when it is actually going to bind. `admin off` compiles to a
-    // disabled block with an empty listen string, which never reaches a socket
-    // and must not be judged as though it did.
-    if let Some(admin) = &config.admin
-        && admin.enabled
-        && pingclair_core::config::parse_listen_addr(&admin.listen).is_none()
-    {
-        return Err(CompileError::InvalidServer {
-            message: format!(
-                "admin listen address `{}` is not a port or an address and port \
-                 (the Admin listener binds a socket, it does not resolve a name)",
-                admin.listen
-            ),
-        });
-    }
-
     // 🚫 A knob this build cannot honour fails closed **here**, not at startup,
     // which is where `run` used to be the only thing that noticed:
     // `pingclair validate` accepted a document the server would then refuse to
@@ -5628,72 +5575,6 @@ mod tests {
             validate_config(&config).is_err(),
             "the Admin API path must apply the same address grammar"
         );
-    }
-
-    fn admin_listening_on(listen: &str) -> pingclair_core::config::AdminConfig {
-        pingclair_core::config::AdminConfig {
-            listen: listen.to_string(),
-            enabled: true,
-            api_key: None,
-            origins: Vec::new(),
-            enforce_origin: false,
-        }
-    }
-
-    /// 🚧 An Admin listen address that cannot be parsed is refused at load.
-    ///
-    /// 🤡 It used to reach a `.parse().expect()` on the Admin startup thread. In
-    /// release, where the profile sets `panic = "abort"`, that is the whole
-    /// process dying on a typo; in debug it killed only that thread, so the data
-    /// plane came up and served traffic with **no Admin API and no error** past
-    /// one panic line. Neither is a way to report a bad setting.
-    #[test]
-    fn an_unparseable_admin_listen_address_is_refused() {
-        let mut config = PingclairConfig {
-            admin: Some(admin_listening_on("not-an-address")),
-            ..Default::default()
-        };
-        assert!(
-            validate_config(&config).is_err(),
-            "a listen address nothing can bind must not reach startup"
-        );
-
-        config.admin = Some(admin_listening_on("127.0.0.1:2019"));
-        assert!(validate_config(&config).is_ok());
-
-        // 🎯 A host name is not a socket address either — the Admin listener
-        // binds, it does not resolve.
-        config.admin = Some(admin_listening_on("localhost:2019"));
-        assert!(validate_config(&config).is_err());
-
-        // 🎯 A port with no colon is a typo; `:2019` is the ordinary spelling and
-        // has to keep working — it is what this repository's own fixtures use, and
-        // it is exactly what used to panic.
-        config.admin = Some(admin_listening_on("2019"));
-        assert!(validate_config(&config).is_err());
-
-        config.admin = Some(admin_listening_on(":2019"));
-        assert!(
-            validate_config(&config).is_ok(),
-            "the bare-port spelling is valid Caddy and must not be refused"
-        );
-
-        // 🎯 `admin off` compiles to a disabled block with an empty listen. It
-        // binds nothing, so there is nothing to judge — refusing it would make
-        // turning the Admin API off impossible. A site keeps the document from
-        // being empty for the unrelated rule this case exists to check.
-        config.servers.push(pingclair_core::config::ServerConfig {
-            listen: vec![":8080".to_string()],
-            ..Default::default()
-        });
-        config.admin = Some(pingclair_core::config::AdminConfig {
-            listen: String::new(),
-            enabled: false,
-            api_key: None,
-            origins: Vec::new(),
-            enforce_origin: false,
-        });
-        assert!(validate_config(&config).is_ok());
     }
 
     /// 🔗 Well-formed ACME issuer options (`acme_ca`, `acme_ca_root`,

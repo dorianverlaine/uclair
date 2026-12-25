@@ -285,7 +285,7 @@ fn layer4_directory_merge_preserves_every_listener() {
 }
 
 #[test]
-fn layer4_overlap_checks_use_effective_bind_and_admin_addresses() {
+fn layer4_overlap_checks_use_effective_bind_addresses() {
     let mut config = crate::adapt(&SOURCE.replace(":9443", "127.0.0.1:9443")).unwrap();
     config.servers = crate::adapt("http://:9443 {\n respond ok\n}")
         .unwrap()
@@ -302,17 +302,6 @@ fn layer4_overlap_checks_use_effective_bind_and_admin_addresses() {
     config.servers[0].bind = None;
     config.global.default_bind = vec!["127.0.0.2".into()];
     validate(&config).unwrap();
-    config.servers.clear();
-    config.admin = crate::adapt("{\n admin 127.0.0.1:2019\n}").unwrap().admin;
-    let admin = config.admin.as_mut().unwrap();
-    admin.enabled = true;
-    admin.listen = "127.0.0.1:9443".into();
-    assert!(
-        validate(&config)
-            .unwrap_err()
-            .to_string()
-            .contains("overlaps")
-    );
 }
 
 #[test]

@@ -24,10 +24,9 @@ pub use address_policy::{
 };
 pub use bind::{bind_listeners, bind_socket_host};
 pub use domain::{
-    InvalidDomainName, is_ip_literal, is_local_https_host, normalize_admin_origin,
-    normalize_cors_origin, normalize_domain_host, normalize_domain_pattern,
-    normalize_host_matcher_entry, normalize_host_or_hostport, normalize_site_name,
-    normalize_strict_domain_host,
+    InvalidDomainName, is_ip_literal, is_local_https_host, normalize_cors_origin,
+    normalize_domain_host, normalize_domain_pattern, normalize_host_matcher_entry,
+    normalize_host_or_hostport, normalize_site_name, normalize_strict_domain_host,
 };
 pub use ip_ranges::{InvalidIpRange, IpRanges, PRIVATE_RANGES};
 pub use jwt::{CompiledJwtSpec, build_jwt_verifier_spec};

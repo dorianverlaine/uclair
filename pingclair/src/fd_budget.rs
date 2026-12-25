@@ -28,8 +28,6 @@ pub(crate) struct DescriptorReservation {
     pub(crate) tcp_listeners: usize,
     /// 🚀 HTTP/3 ports, each with its own connector and UDP socket.
     pub(crate) h3_ports: usize,
-    /// 🔧 Whether the admin API holds a listening socket.
-    pub(crate) admin_listener: bool,
 }
 
 impl DescriptorReservation {
@@ -44,7 +42,7 @@ impl DescriptorReservation {
     /// 🧮 The descriptors held however little traffic arrives: the listening
     /// sockets, plus the three standard streams.
     pub(crate) fn fixed_descriptors(&self) -> usize {
-        3 + self.tcp_listeners + self.h3_ports + usize::from(self.admin_listener)
+        3 + self.tcp_listeners + self.h3_ports
     }
 
     /// 🧮 Everything above, before a single client connection is counted.
@@ -110,7 +108,7 @@ pub(crate) fn warn_if_over_limit(reservation: DescriptorReservation) {
 mod tests {
     use super::*;
 
-    /// 🎯 The case from issue #33: `:80`, `:443`, HTTP/3, admin on, 4 threads.
+    /// 🎯 The case from issue #33: `:80`, `:443`, HTTP/3, 4 threads.
     #[test]
     fn two_listeners_and_h3_reserve_past_a_container_default() {
         let reservation = DescriptorReservation {
@@ -118,7 +116,6 @@ mod tests {
             worker_threads: 4,
             tcp_listeners: 2,
             h3_ports: 1,
-            admin_listener: true,
         };
         assert_eq!(
             (
@@ -126,7 +123,7 @@ mod tests {
                 reservation.fixed_descriptors(),
                 reservation.total(),
             ),
-            (512 * 4 * 2 + 512, 3 + 2 + 1 + 1, 4_608 + 7),
+            (512 * 4 * 2 + 512, 3 + 2 + 1, 4_608 + 6),
         );
     }
 
@@ -138,7 +135,6 @@ mod tests {
             worker_threads: 0,
             tcp_listeners: 1,
             h3_ports: 0,
-            admin_listener: false,
         };
         assert_eq!(reservation.total(), 100 + 4);
     }

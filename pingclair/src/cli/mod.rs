@@ -17,15 +17,22 @@
 
 use clap::{Parser, Subcommand};
 
-pub(crate) mod admin;
 pub(crate) mod config;
 pub(crate) mod dispatch;
 pub(crate) mod service;
 pub(crate) mod storage;
+pub(crate) mod trust;
 
-// 🧾 `Field: value` arguments are parsed by the same helper the admin
-// commands use, so `--header` and `--header-up` cannot drift apart.
-use self::admin::parse_header_pair;
+/// 🧾 Parses a `Field: value` CLI argument into a header pair, like Caddy's
+/// `--header-up "X-Foo: bar"`.
+pub(crate) fn parse_header_pair(raw: &str) -> Result<(String, String), String> {
+    let Some((name, value)) = raw.split_once(':') else {
+        return Err(format!(
+            "expected `Field: value`, got `{raw}` (the colon is required)"
+        ));
+    };
+    Ok((name.trim().to_string(), value.trim().to_string()))
+}
 
 /// Pingclair - Modern web server inspired by Caddy, powered by Pingora
 #[derive(Parser)]
@@ -61,26 +68,10 @@ pub(crate) enum Commands {
         #[arg(long, value_enum)]
         adapter: Option<config::ConfigAdapter>,
 
-        /// Use the config autosaved by the Admin API, like `caddy run
-        /// --resume` (overrides the config path when present)
-        #[arg(short, long)]
-        resume: bool,
-
         /// Watch the config file and reload automatically after changes
         /// (local development only, like `caddy run --watch`)
         #[arg(short, long)]
         watch: bool,
-    },
-
-    /// Reload the running server through the Admin API, like `caddy reload`
-    Reload {
-        /// Config file to apply (defaults to Pingclairfile/Caddyfile)
-        #[arg(short, long)]
-        config: Option<String>,
-
-        /// Admin API address
-        #[arg(long, default_value = "127.0.0.1:2019")]
-        address: String,
     },
 
     /// Start the server in the background, like `caddy start`
@@ -88,13 +79,6 @@ pub(crate) enum Commands {
         /// Config file to load
         #[arg(short, long)]
         config: Option<String>,
-    },
-
-    /// Stop the running server through the Admin API, like `caddy stop`
-    Stop {
-        /// Admin API address
-        #[arg(long, default_value = "127.0.0.1:2019")]
-        address: String,
     },
 
     /// Generate shell completion scripts, like `caddy completion`
@@ -298,7 +282,7 @@ pub(crate) enum Commands {
     ///
     /// 🚫 Unlike `caddy adapt`, the output is not Caddy's `{"apps":…}` shape
     /// and Caddy cannot load it: it is the configuration format that
-    /// `validate`, `run` and the admin API's `/load` all take. The two schemas
+    /// `validate` and `run` both take. The two schemas
     /// share no top-level key and no handler name, so `adapt`'s output is
     /// portable between Pingclair installations and not between servers.
     Adapt {

@@ -3,7 +3,7 @@
 
 //! 🌍 Configuration-wide IDNA normalization and fail-closed validation.
 //!
-//! Both the Pingclairfile compiler (`compile_ast`) and JSON/Admin paths
+//! Both the Pingclairfile compiler (`compile_ast`) and JSON paths
 //! (`normalize_global_options`) call [`normalize`] so valid Unicode domains and
 //! `*.` wildcards enter `PingclairConfig` in canonical lowercase ASCII A-label
 //! (`xn--...`) form, and `validate` (called from `validate_config`) rejects any
@@ -12,9 +12,9 @@
 use crate::compiler::{CompileError, CompileResult, is_valid_srv_label};
 use pingclair_core::config::{
     DnsProviderConfig, DynamicUpstreamConfig, HandlerConfig, Layer4Dynamic, Matcher,
-    PingclairConfig, SecretString, normalize_admin_origin, normalize_cors_origin,
-    normalize_domain_host, normalize_domain_pattern, normalize_host_matcher_entry,
-    normalize_host_or_hostport, normalize_site_name, normalize_strict_domain_host,
+    PingclairConfig, SecretString, normalize_cors_origin, normalize_domain_host,
+    normalize_domain_pattern, normalize_host_matcher_entry, normalize_host_or_hostport,
+    normalize_site_name, normalize_strict_domain_host,
 };
 use std::net::SocketAddr;
 
@@ -24,14 +24,6 @@ use std::net::SocketAddr;
 /// ASCII A-labels where valid, leaving invalid values intact for `validate` to
 /// reject with the caller's spelling.
 pub(crate) fn normalize(config: &mut PingclairConfig) {
-    if let Some(admin) = config.admin.as_mut() {
-        for origin in &mut admin.origins {
-            if let Ok(normalized) = normalize_admin_origin(origin) {
-                *origin = normalized;
-            }
-        }
-    }
-
     if let Some(provider) = config.global.dns.as_mut() {
         normalize_dns_provider_hosts(provider);
     }
@@ -352,20 +344,10 @@ pub(crate) fn normalize_upstream_address(
 
 // MARK: - Validation
 
-/// 🛡️ Fails closed on any malformed IDNA label or hostname in Admin origins,
-/// site names, matchers, handlers (`access_control`, `cors`, `reverse_proxy`,
+/// 🛡️ Fails closed on any malformed IDNA label or hostname in site names,
+/// matchers, handlers (`access_control`, `cors`, `reverse_proxy`,
 /// `forward_auth`), `default_sni`, DNS-01 override domains, and logger hostnames.
 pub(crate) fn validate(config: &PingclairConfig) -> CompileResult<()> {
-    if let Some(admin) = &config.admin {
-        for origin in &admin.origins {
-            if let Err(error) = normalize_admin_origin(origin) {
-                return Err(CompileError::InvalidServer {
-                    message: format!("admin `origins` entry `{origin}` is invalid: {error}"),
-                });
-            }
-        }
-    }
-
     for server in &config.servers {
         let site_label = server
             .name
@@ -832,8 +814,6 @@ mod tests {
             "example.test {\n cors app.example.com\n respond \"ok\"\n}\n",
             "example.test {\n cors https://xn--!\n respond \"ok\"\n}\n",
             "example.test {\n cors https://例子..测试\n respond \"ok\"\n}\n",
-            "{\n admin :2019 {\n origins https://xn--!\n }\n}\nexample.test {\n respond \"ok\"\n}\n",
-            "{\n admin :2019 {\n origins 例子..测试\n }\n}\nexample.test {\n respond \"ok\"\n}\n",
             "example.test {\n reverse_proxy {\n dynamic a {\n name xn--!\n port 8080\n }\n }\n}\n",
             "example.test {\n reverse_proxy {\n dynamic srv _api._tcp.xn--!\n }\n}\n",
             "example.test {\n reverse_proxy https://127.0.0.1:8443 {\n health_check {\n path /health\n host xn--!\n }\n }\n}\n",
@@ -849,12 +829,6 @@ mod tests {
     #[test]
     fn normalizes_access_control_cors_admin_dynamic_health_and_local_idn_sites() {
         let dsl = r#"
-        {
-            admin 127.0.0.1:2019 {
-                origins https://例子.测试 例子.测试:2019
-            }
-        }
-
         https://例子.ｌｏｃａｌ {
             respond "local-default"
         }
@@ -895,14 +869,6 @@ mod tests {
         "#;
 
         let compiled = crate::compile(dsl).expect("all IDN config surfaces compile");
-        assert_eq!(
-            compiled.admin.as_ref().unwrap().origins,
-            vec![
-                "https://xn--fsqu00a.xn--0zwm56d",
-                "xn--fsqu00a.xn--0zwm56d:2019"
-            ]
-        );
-
         let local_default = &compiled.servers[0];
         assert_eq!(local_default.name.as_deref(), Some("xn--fsqu00a.local"));
         let local_tls = local_default.tls.as_ref().unwrap();

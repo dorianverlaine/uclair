@@ -34,8 +34,7 @@ pub(super) struct H3Sockets<'a> {
 /// table they share, or `None` when no port asked for HTTP/3.
 ///
 /// 🔐 The table is seeded synchronously on `tls_runtime` before this returns,
-/// so the Admin API, which starts next, can never have a manual rotation
-/// overwritten by a late startup read.
+/// so a startup read can never overwrite a manual rotation.
 pub(super) fn start(
     config: &pingclair_core::config::PingclairConfig,
     sockets: H3Sockets<'_>,
@@ -91,9 +90,8 @@ pub(super) fn start(
         // Shared SNI certificate table: populated from the TLS manager
         // (manual certs + already-issued ACME certs), then refreshed
         // periodically so renewals reach new handshakes without a restart.
-        // 🔐 Seed synchronously before Admin can publish a rotation; an
-        // asynchronous startup read could otherwise overwrite the first new
-        // manual generation after `/load` had already reported success.
+        // 🔐 Seed synchronously so an asynchronous startup read cannot
+        // overwrite a concurrent manual generation.
         tls_runtime.block_on(refresh_h3_cert_table(&cert_table, tls_manager, &h3_domains));
         let table_for_task = cert_table.clone();
         let tls_for_task = tls_manager.clone();

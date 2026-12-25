@@ -842,48 +842,20 @@ mod global_tests {
 
     // ---- Global admin directive ----
 
+    /// 🚫 Caddy's explicit `admin off` remains a no-op; any request to run an
+    /// Admin API endpoint is refused because Petitclair does not include it.
     #[test]
-    fn test_admin_listen() {
-        let source = r#"{
-            admin 127.0.0.1:2019
-        }"#;
-        let directives = parse(source).unwrap();
-        let ast = adapt(directives).unwrap();
+    fn admin_off_is_accepted_and_an_endpoint_is_refused() {
+        let ast = adapt(parse("{\n    admin off\n}").unwrap()).unwrap();
+        assert!(ast.global.is_some());
 
-        let admin = ast.global.unwrap().inner.admin.expect("admin directive");
-        assert_eq!(admin.listen, "127.0.0.1:2019");
-        assert!(admin.enabled);
-    }
-
-    #[test]
-    fn test_admin_off() {
-        let source = r#"{
-            admin off
-        }"#;
-        let directives = parse(source).unwrap();
-        let ast = adapt(directives).unwrap();
-
-        let admin = ast.global.unwrap().inner.admin.expect("admin directive");
-        assert!(!admin.enabled);
-    }
-
-    /// 🌐 `admin` with a block but no address keeps the default endpoint,
-    /// the way Caddy parses it — an origin allowlist is not a reason to
-    /// demand an address the format does not.
-    #[test]
-    fn test_admin_without_an_address_uses_the_default_listen() {
-        let source = r#"{
-            admin {
-                origins localhost:2019
-            }
-        }"#;
-        let directives = parse(source).unwrap();
-        let ast = adapt(directives).unwrap();
-
-        let admin = ast.global.unwrap().inner.admin.expect("admin directive");
-        assert_eq!(admin.listen, "127.0.0.1:2019");
-        assert!(admin.enabled);
-        assert_eq!(admin.origins, ["localhost:2019"]);
+        for source in [
+            "{\n    admin 127.0.0.1:2019\n}",
+            "{\n    admin :2019 {\n        origins localhost:2019\n    }\n}",
+        ] {
+            let error = adapt(parse(source).unwrap()).expect_err("Admin API is removed");
+            assert!(error.to_string().contains("Admin API"), "got {error}");
+        }
     }
 }
 
@@ -3561,29 +3533,6 @@ mod fail_closed_tests {
              :80 {\n    respond \"x\"\n}",
         );
         assert!(error.contains("per_hosts"), "got {error}");
-    }
-
-    #[test]
-    fn admin_block_rejects_unknown_subdirectives() {
-        // 🌐 `origins` and `enforce_origin` are implemented as of Day 24, so
-        // this test no longer asserts the whole block is refused — it asserts
-        // the fail-closed property that *survives* implementation: a
-        // subdirective nobody implemented must still be named, not dropped.
-        let error = compile_err(
-            r#"{
-                admin :2019 {
-                    origins http://localhost:2019
-                    orgins http://typo.example
-                }
-            }
-            example.com {
-                respond "x"
-            }"#,
-        );
-        assert!(
-            error.contains("orgins"),
-            "an unknown admin subdirective must be named; got {error}"
-        );
     }
 
     /// 🧭 A global option the format defines and this build does not have

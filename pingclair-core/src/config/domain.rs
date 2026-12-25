@@ -320,11 +320,6 @@ pub fn normalize_cors_origin(raw: &str) -> Result<String, InvalidDomainName> {
     normalize_origin_internal(trimmed, true, false)
 }
 
-/// 🛡️ Normalizes one Admin API `origins` entry (`http(s)://host[:port][/]` or `host[:port]`).
-pub fn normalize_admin_origin(raw: &str) -> Result<String, InvalidDomainName> {
-    normalize_origin_internal(raw, false, true)
-}
-
 fn is_valid_ascii_dns_host(host: &str, allow_underscores: bool) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
@@ -495,20 +490,5 @@ mod tests {
         assert!(normalize_cors_origin("https://xn--!").is_err());
         assert!(normalize_cors_origin("https://例子.测试/path").is_err());
         assert!(normalize_cors_origin("ftp://例子.测试").is_err());
-
-        assert_eq!(
-            normalize_admin_origin("http://例子.测试:2019/").unwrap(),
-            "http://xn--fsqu00a.xn--0zwm56d:2019"
-        );
-        assert_eq!(
-            normalize_admin_origin("https://例子.测试:443").unwrap(),
-            "https://xn--fsqu00a.xn--0zwm56d"
-        );
-        assert_eq!(
-            normalize_admin_origin("例子.测试:2019").unwrap(),
-            "xn--fsqu00a.xn--0zwm56d:2019"
-        );
-        assert!(normalize_admin_origin("*").is_err());
-        assert!(normalize_admin_origin("例子..测试").is_err());
     }
 }

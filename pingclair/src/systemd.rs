@@ -66,7 +66,7 @@ pub(crate) const STATUS_RELOAD_REJECTED_RESTART_PREFIX: &str =
 pub(crate) const STATUS_RELOAD_REJECTED_PREFIX: &str = "Reload rejected:";
 /// ❌ `STATUS=` prefix when reload config loading or compilation failed.
 pub(crate) const STATUS_RELOAD_FAILED_PREFIX: &str = "Reload failed:";
-/// ⏭️ `STATUS=` marker when disk reload was ignored (for example, Admin API ownership).
+/// ⏭️ `STATUS=` marker when a disk reload was ignored.
 pub(crate) const STATUS_RELOAD_IGNORED_MARKER: &str = "reload ignored:";
 
 /// 📣 Replaces the unit's status line, which is what `systemctl status` shows

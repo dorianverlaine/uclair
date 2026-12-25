@@ -109,14 +109,10 @@ impl StopSignals {
 ///
 /// Pingora's own watcher would treat SIGQUIT as "hand the sockets to a new
 /// process" and SIGINT as "stop without waiting". Neither matches Caddy's
-/// signal table, which this server follows, so SIGINT, SIGTERM, and the admin
-/// API's `POST /stop` all become one graceful stop.
+/// signal table, which this server follows, so SIGINT and SIGTERM both become
+/// one graceful stop.
 #[cfg(unix)]
-pub(crate) async fn listen_for_stop(
-    signals: StopSignals,
-    admin: std::sync::Arc<tokio::sync::Notify>,
-    requested: watch::Sender<bool>,
-) {
+pub(crate) async fn listen_for_stop(signals: StopSignals, requested: watch::Sender<bool>) {
     let StopSignals { term, quit, int } = signals;
     let term = async {
         match term {
@@ -150,9 +146,6 @@ pub(crate) async fn listen_for_stop(
             // exit is the faithful behavior.
             tracing::info!("🏃 Received SIGQUIT, forced exit");
             std::process::exit(2);
-        }
-        _ = admin.notified() => {
-            tracing::info!("🛑 Admin API requested shutdown");
         }
     }
     // 🚰 Stop being sent new traffic before anything starts going away. A load

@@ -49,7 +49,6 @@ mod tests {
     fn empty_document_still_loads() {
         let config = JsonAdapter::parse("{}").expect("empty config is valid");
         assert!(config.servers.is_empty());
-        assert!(config.admin.is_none());
     }
 
     /// 📊 A JSON document that leaves out `metrics` means off, the same as a

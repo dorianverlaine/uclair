@@ -38,10 +38,6 @@ fn b64url(bytes: &[u8]) -> String {
     out
 }
 
-fn b64std(bytes: &[u8]) -> String {
-    boring::base64::encode_block(bytes)
-}
-
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -51,7 +47,6 @@ fn unix_now() -> u64 {
 
 struct EcTestKey {
     pkey: PKey<Private>,
-    pem_public: String,
     jwk: Value,
 }
 
@@ -66,8 +61,6 @@ impl EcTestKey {
             .expect("export uncompressed EC point");
         assert_eq!(uncompressed.len(), 65);
         let pkey = PKey::from_ec_key(ec).expect("PKey from EcKey");
-        let spki_pem =
-            String::from_utf8(pkey.public_key_to_pem().expect("SPKI PEM")).expect("UTF-8 PEM");
         let jwk = json!({
             "kty": "EC",
             "crv": "P-256",
@@ -77,11 +70,7 @@ impl EcTestKey {
             "x": b64url(&uncompressed[1..33]),
             "y": b64url(&uncompressed[33..65]),
         });
-        Self {
-            pkey,
-            pem_public: spki_pem,
-            jwk,
-        }
+        Self { pkey, jwk }
     }
 
     fn sign_es256(&self, kid: Option<&str>, claims: &Value) -> String {
@@ -483,119 +472,4 @@ http://__PINGCLAIR_TEST_LISTEN__ {{
         .await
         .unwrap();
     assert_eq!(past_staleness.status(), 401);
-}
-
-#[tokio::test]
-async fn jwt_static_hmac_and_public_key_file_enforce_auth_and_redact_admin_config() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let ec = EcTestKey::generate("p1");
-    let pem_path = dir.path().join("signer.pem");
-    std::fs::write(&pem_path, &ec.pem_public).expect("write SPKI PEM");
-
-    let hmac_secret = b"0123456789abcdef0123456789abcdef";
-    let hmac_b64 = b64std(hmac_secret);
-
-    let config = format!(
-        r#"
-{{
-    admin __PINGCLAIR_TEST_ADMIN_LISTEN__
-}}
-
-http://__PINGCLAIR_TEST_LISTEN__ {{
-    @process_readiness path __PINGCLAIR_TEST_READINESS_PATH__
-    respond @process_readiness "__PINGCLAIR_TEST_READINESS_TOKEN__"
-
-    route /hmac/* {{
-        jwt {{
-            from_header X-Assertion
-            secret HS256 {hmac_b64} h1
-        }}
-        respond "hmac:{{http.auth.claims.sub}}" 200
-    }}
-
-    route /pem/* {{
-        jwt {{
-            public_key_file {pem} p1
-            algorithms ES256
-        }}
-        respond "pem:{{http.auth.claims.sub}}" 200
-    }}
-}}
-"#,
-        pem = pem_path.display()
-    );
-
-    let mut server = TestServer::new_pingclairfile(&config);
-    assert!(server.wait_until_ready().await, "server failed to start");
-
-    let client = no_proxy_client();
-    let now = unix_now();
-
-    let hs_tok = sign_hs256(
-        hmac_secret,
-        Some("h1"),
-        &json!({ "sub": "svc-a", "exp": now + 300 }),
-    );
-    let ok_hmac = client
-        .get(server.url(0, "/hmac/check"))
-        .header("X-Assertion", &hs_tok)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(ok_hmac.status(), 200);
-    assert_eq!(ok_hmac.text().await.unwrap(), "hmac:svc-a");
-
-    let bad_hmac = client
-        .get(server.url(0, "/hmac/check"))
-        .header("Authorization", format!("Bearer {hs_tok}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_hmac.status(), 401);
-
-    let es_tok = ec.sign_es256(Some("p1"), &json!({ "sub": "svc-b", "exp": now + 300 }));
-    let ok_pem = client
-        .get(server.url(0, "/pem/check"))
-        .header("Authorization", format!("Bearer {es_tok}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(ok_pem.status(), 200);
-    assert_eq!(ok_pem.text().await.unwrap(), "pem:svc-b");
-
-    // 🙈 Admin `/config/` masks `secret_base64` and `POST /load` with masked document succeeds.
-    let exported: Value = client
-        .get(server.admin_url("/config/"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let exported_text = exported.to_string();
-    assert!(
-        !exported_text.contains(&hmac_b64),
-        "Admin /config leaked HMAC secret: {exported_text}"
-    );
-    assert!(
-        exported_text.contains("\"[redacted]\""),
-        "Admin /config must mask jwt signer secret: {exported_text}"
-    );
-
-    let reloaded = client
-        .post(server.admin_url("/load"))
-        .json(&exported)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(reloaded.status(), 200);
-
-    let still_ok = client
-        .get(server.url(0, "/hmac/check"))
-        .header("X-Assertion", format!("Bearer {hs_tok}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(still_ok.status(), 200);
-    assert_eq!(still_ok.text().await.unwrap(), "hmac:svc-a");
 }

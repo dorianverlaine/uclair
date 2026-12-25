@@ -10,7 +10,6 @@ members = [
     "pingclair-runtime",
     "pingclair-tls",
     "pingclair-config",
-    "pingclair-api",
 ]
 exclude = [
     "vendor/foundations-compat",

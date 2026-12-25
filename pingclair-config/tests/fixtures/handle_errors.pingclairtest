@@ -159,7 +159,6 @@ private.example {
       ]
     }
   ],
-  "admin": null,
   "global": {
     "email": null,
     "http_port": 80,

@@ -15,7 +15,6 @@ FROM ghcr.io/dorianverlaine/pingclair-builder:v1 AS builder
 COPY Cargo.toml Cargo.lock ./
 COPY vendor ./vendor
 COPY pingclair/Cargo.toml pingclair/build.rs ./pingclair/
-COPY pingclair-api/Cargo.toml ./pingclair-api/
 COPY pingclair-config/Cargo.toml ./pingclair-config/
 COPY pingclair-core/Cargo.toml ./pingclair-core/
 COPY pingclair-fastcgi/Cargo.toml ./pingclair-fastcgi/
@@ -34,13 +33,13 @@ RUN mkdir -p pingclair/src pingclair-core/benches pingclair-l4/benches \
     && printf 'fn main() {}\n' > pingclair-core/benches/router.rs \
     && printf 'fn main() {}\n' > pingclair-core/benches/percent.rs \
     && printf 'fn main() {}\n' > pingclair-l4/benches/address_sources.rs \
-    && for crate in pingclair-api pingclair-config pingclair-core pingclair-fastcgi \
+    && for crate in pingclair-config pingclair-core pingclair-fastcgi \
          pingclair-l4 pingclair-proxy pingclair-runtime pingclair-static pingclair-tls; do \
          mkdir -p "${crate}/src" && printf 'pub fn _dep_warm() {}\n' > "${crate}/src/lib.rs"; \
        done \
     && cargo +1.100.1 build --release --locked -p pingclair --bin pingclair \
     && cargo +1.100.1 clean --release --locked \
-         -p pingclair -p pingclair-api -p pingclair-config -p pingclair-core \
+         -p pingclair -p pingclair-config -p pingclair-core \
          -p pingclair-fastcgi -p pingclair-l4 -p pingclair-proxy -p pingclair-runtime \
          -p pingclair-static -p pingclair-tls \
     && rm -rf pingclair*/src pingclair-core/benches pingclair-l4/benches

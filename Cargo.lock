@@ -1853,7 +1853,6 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
- "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -1899,12 +1898,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration",
  "tokio",
- "tower-layer",
  "tower-service",
  "tracing",
- "windows-registry",
 ]
 
 [[package]]
@@ -2771,7 +2767,6 @@ dependencies = [
  "log",
  "nix",
  "parking_lot",
- "pingclair-api",
  "pingclair-config",
  "pingclair-core",
  "pingclair-l4",
@@ -2795,26 +2790,6 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "uuid",
-]
-
-[[package]]
-name = "pingclair-api"
-version = "0.0.0"
-dependencies = [
- "arc-swap",
- "boring",
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "pingclair-config",
- "pingclair-core",
- "pingclair-proxy",
- "serde",
- "serde_json",
- "subtle",
- "tokio",
- "tracing",
 ]
 
 [[package]]
