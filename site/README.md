@@ -1,5 +1,10 @@
 # Pingclair Official Website
 
+> 🚧 **Inherited upstream Pingclair material.** This is the deployment example
+> for the upstream [pingclair.com](https://pingclair.com) site, not a Petitclair
+> website. The fork charter removes the public site; the directory remains until
+> that cut lands. See [the fork charter](../docs/PETITCLAIR.md).
+
 **English** · [Français](README.fr.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
 ## Overview

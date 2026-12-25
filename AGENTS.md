@@ -1,4 +1,19 @@
-# AGENTS.md - Pingclair
+# AGENTS.md — Petitclair
+
+> 🚧 **Petitclair is a work-in-progress fork of
+> [Pingclair](https://github.com/dorianverlaine/pingclair), being cut down for
+> the OpenWrt `uhttpd` replacement role.** It is not a production web server and
+> has no releases. Read [`docs/PETITCLAIR.md`](docs/PETITCLAIR.md) first: it owns
+> the fork charter, target, and cut scope, and takes precedence over this
+> inherited file where they disagree.
+>
+> This operating contract is inherited from upstream Pingclair. Unqualified
+> references to Pingclair and links to `pingclair.com` describe upstream Pingclair
+> and the inherited code; the `pingclair` binary, `Pingclairfile` format, and
+> `pingclair-*` crate names have not been renamed yet. Sections about what the
+> charter removes — HTTP/3, Layer 4 routing, the Admin API, ACME, benchmarks,
+> release tooling, and unrelated CI — may still be present while the cut is in
+> progress but are not Petitclair commitments or a roadmap.
 
 This file is the repository-wide operating contract for coding agents. It
 applies regardless of which agent, editor, or development environment is
@@ -447,14 +462,15 @@ These documents own different facts; mixing them is a defect:
 
 | Document | Owns |
 | --- | --- |
+| `docs/PETITCLAIR.md` | The fork charter: target role, first-cut scope, and fork rules. |
 | GitHub issues | Everything outstanding: the plan, known defects, compatibility gaps |
 | `docs/STATUS.md` | Verification state and evidence level |
 | `docs/GUARDRAILS.md` | Guardrail index |
 | `docs/guardrails/*.md` | Environment constraints and implementation rules |
-| `benchmarks/README.md` | Published benchmark methodology and claims |
+| `benchmarks/README.md` | Inherited upstream Pingclair benchmark methodology and claims; not a Petitclair claim |
 | `benchmarks/results/` | Local raw verification evidence |
-| `CHANGELOG.md` | Upgrade-relevant shipped changes |
-| `README*.md` | Current shipped user-facing behavior |
+| `CHANGELOG.md` | Inherited upstream Pingclair release history; Petitclair has no releases |
+| `README.md` | Current fork status and upstream pointers; not a release or support claim |
 
 Additional ownership semantics that prevent real mistakes:
 

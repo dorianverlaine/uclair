@@ -1,16 +1,28 @@
-# Contributing to Pingclair
+# Contributing to Petitclair
 
-Thanks for considering a contribution. Pingclair is a web server — the kind of
-software that fails at 3am in someone else's production, so the bar here is
-about **evidence**, not volume. A small change with a test that would have
-caught the bug is worth more than a large one without.
+Thanks for considering a contribution. Petitclair is a work-in-progress fork of
+[Pingclair](https://github.com/dorianverlaine/pingclair), being cut down for the
+OpenWrt `uhttpd` replacement role. It is not a production web server and has no
+releases. Read [docs/PETITCLAIR.md](docs/PETITCLAIR.md) for the fork charter and
+current cut scope before you start.
+
+This guide is inherited from upstream Pingclair. References below to releases,
+supported versions, CI, the upstream tracker, and the CLA describe that inherited
+upstream process; the fork charter wins where scope differs. The `pingclair`
+binary and `Pingclairfile` format keep their upstream names for now.
+
+Server software is the kind of software that fails at 3am in someone else's
+production, so the bar here is about **evidence**, not volume. A small change
+with a test that would have caught the bug is worth more than a large one
+without.
 
 ---
 
 ## ⚖️ Before your first pull request
 
-Pingclair requires a signed [Contributor License Agreement](CLA.md). It is a
-one-time step and it covers every future contribution you make.
+Petitclair requires a signed [Contributor License Agreement](CLA.md), inherited
+from upstream Pingclair; the document still names Pingclair. It is a one-time
+step and it covers every future contribution you make.
 
 To sign, comment on your first pull request with exactly:
 
@@ -21,7 +33,7 @@ I have read the CLA document and I hereby sign the CLA.
 **What you are agreeing to, in plain terms:** you keep the copyright to your
 work. You grant the project a broad, irrevocable license to use it —
 including the right to distribute it under different license terms in the
-future. That last point is the reason the CLA exists: Pingclair is currently
+future. That last point is the reason the CLA exists: this project is currently
 Apache-2.0, and without it a future license change would require tracking down
 every contributor for permission.
 
@@ -32,6 +44,9 @@ is a real contribution and needs no agreement.
 ---
 
 ## 🗂️ How work is tracked
+
+> 🚧 The issue templates, labels, and project board below are inherited from
+> upstream Pingclair and are upstream references, not Petitclair resources.
 
 **Issues are the queue. Pull requests close them. Nothing else is a to-do
 list.**
@@ -54,7 +69,7 @@ Three templates, and none of them is mandatory — blank issues stay enabled.
 | Template | For |
 |---|---|
 | 🔍 **Working note** | Something you noticed and do not want to lose. **Certainty is optional** — "this looks wrong, I have not checked" is a legitimate issue. |
-| 🐛 **Bug report** | Pingclair did something other than what it said it would. Wants a reproduction and the smallest Pingclairfile that shows it. |
+| 🐛 **Bug report** | Petitclair did something other than what it said it would. Wants a reproduction and the smallest Pingclairfile that shows it. |
 | 🧩 **Compatibility gap** | A Caddyfile that works with Caddy and does not work here. That is a defect on our side; you do not have to argue for it. |
 
 The working note deserves a word, because most projects have nothing like it.
@@ -260,14 +275,15 @@ misleading.
 
 | File | Owns |
 |---|---|
+| [`docs/PETITCLAIR.md`](docs/PETITCLAIR.md) | The fork charter: target role, first-cut scope, and rules. |
 | GitHub issues | Everything outstanding: the plan, known defects, compatibility gaps. One item, one issue, one place. |
 | Milestones | Which release an issue is meant for. A milestone with no due date is a bucket, not a promise. |
 | `docs/guardrails/{testing,config,tls,proxy}.md` | Environment constraints and implementation rules, one file per subsystem. `docs/GUARDRAILS.md` indexes them. |
-| `benchmarks/README.md` | Performance claims, methodology, bugs found under load. Raw per-run evidence stays local under `benchmarks/results/`, never committed. |
-| `README.md` / `.zh.md` / `.fr.md` | **Shipped** user-facing behavior only — update all three together. |
-| `CHANGELOG.md` | What changed between releases, from the point of view of someone upgrading. |
+| `benchmarks/README.md` | Inherited upstream Pingclair benchmark methodology and claims; not a Petitclair claim. Raw per-run evidence stays local under `benchmarks/results/`, never committed. |
+| `README.md` | Petitclair's current fork status and pointers; upstream Pingclair documentation is labeled as upstream. |
+| `CHANGELOG.md` | Inherited upstream Pingclair release history; Petitclair has no releases. |
 
-If your change is visible to someone running Pingclair — behavior, defaults,
+If your change is visible to someone running this server — behavior, defaults,
 configuration, a fixed bug — add a line to the `[Unreleased]` section of
 `CHANGELOG.md` in the same commit. Write what an operator has to *do* about
 it, not which function you edited; if the answer is "nothing", it probably
@@ -319,84 +335,23 @@ confident prose.
 
 ---
 
-## 🔖 Releasing
+## 🔖 Releases
 
-### Why `main` says `0.0.0`
-
-The workspace version on `main` is always `0.0.0`, and CI refuses anything
-else. A release is **one commit off `main`** that sets the real number in
-`Cargo.toml` and `Cargo.lock` and nothing more; the tag points at that
-commit, and the commit is never merged back.
-
-Two things follow. No pull request ever touches the version, so none ever
-conflicts on it. And a binary built from `main` cannot pass for a release: it
-reports `v0.0.0-dev+<commit>` (or `v0.0.0-dev` without a git checkout), while
-a release binary reports exactly its tag.
-
-### Channels
-
-| Version | What it is | GitHub release |
-| --- | --- | --- |
-| `X.Y.Z` | Stable. Patch releases (`X.Y.1`, …) fix a stable line. | "Latest", image `:latest` |
-| `X.Y.Z-alpha.N` | A preview of the next minor, cut from `main` whenever it is worth trying. | Prerelease |
-| `X.Y.Z-alpha.N.M` | A hotfix of preview `alpha.N`. | Prerelease |
-| `X.Y.Z-beta.N`, `X.Y.Z-rc.N` | Later stages before a stable, when a minor needs them. | Prerelease |
-
-Within one `X.Y.Z` the order is alpha < beta < rc < stable. Tags carry a `v`
-prefix (`v0.3.0-alpha.1`). `scripts/release/versions.py` is the single
-definition of these rules, with its own tests; the release workflow uses it
-to validate a tag and to decide the prerelease and "Latest" flags, so a
-preview can never become what a download link or `docker pull` resolves to.
-
-### Cutting a release
-
-`scripts/cut-release.sh` does the work locally and **never pushes**. It
-refuses a malformed version, a version not newer than the newest release tag,
-a dirty tree, and a base branch that differs from its remote copy. The tag's
-message is the `[Unreleased]` section of `CHANGELOG.md`, and that becomes the
-GitHub release notes, so write the changelog first. The release page carries
-the section's opening paragraphs and one line per entry — its `###` headings —
-with a link to `CHANGELOG.md` for the full text, because the section itself is
-hundreds of kilobytes by the time a minor release is cut and GitHub refuses a
-body over 125,000 characters.
-
-A stable release or a preview, from `main`:
-
-```bash
-git switch main && git pull --ff-only
-scripts/cut-release.sh 0.2.0            # or 0.3.0-alpha.1
-git show --stat v0.2.0                  # review the one-commit diff and the notes
-git push origin v0.2.0                  # pushing the tag starts release.yml
-```
-
-After a **stable** release, open a pull request on `main` that renames
-`## [Unreleased]` to `## [X.Y.Z]` and starts a fresh `[Unreleased]` section.
-After a preview, leave the section alone: the next preview's notes are
-cumulative since the last stable release.
-
-A patch to an older stable line, once `main` has moved on: create
-`release/X.Y` from the last stable tag's parent, land the fixes on it by pull
-request, push it, then cut from it:
-
-```bash
-git switch release/0.2 && git pull --ff-only
-scripts/cut-release.sh 0.2.1 --base release/0.2
-git push origin v0.2.1
-```
-
-`release.yml` then checks that the tag is valid, that it equals the version
-at the tagged commit, that the tagged commit changes only `Cargo.toml` and
-`Cargo.lock`, and that its parent is on `main` or `release/X.Y`; builds and
-smoke-tests the binaries and images; and publishes the release. To discard a
-cut that has not been pushed, `git tag -d vX.Y.Z` is enough.
+Petitclair has no releases, release channels, supported versions, or release
+cadence. The upstream Pingclair release process, scripts, and channel policy are
+inherited in this tree and are being cut; do not read any of them, or any
+upstream tag, installer, or image, as a Petitclair release or support promise.
 
 ---
 
 ## 🔒 Security issues
 
-Do not open a public issue for a vulnerability. Report it privately through
-GitHub's [security advisory](https://github.com/dorianverlaine/pingclair/security/advisories/new)
-form so a fix can ship before the details are public.
+Do not open a public issue for a vulnerability. No Petitclair-specific private
+reporting channel is documented yet; raise fork-specific reports privately with
+the maintainer before sharing details. The
+[upstream Pingclair advisory form](https://github.com/dorianverlaine/pingclair/security/advisories/new)
+is for upstream Pingclair only. See the repository's
+[security policy](.github/SECURITY.md) for the inherited policy and its caveats.
 
 ---
 

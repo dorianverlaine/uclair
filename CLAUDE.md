@@ -1,8 +1,24 @@
-# CLAUDE.md
+# CLAUDE.md — Petitclair
+
+This repository is **Petitclair**, a work-in-progress fork of
+[Pingclair](https://github.com/dorianverlaine/pingclair), being cut down for the
+OpenWrt `uhttpd` replacement role. It is not a production web server and has no
+releases. Read [`docs/PETITCLAIR.md`](docs/PETITCLAIR.md) for the fork charter and
+cut scope; the charter takes precedence over this inherited file where they
+disagree. Much of the guidance below describes upstream Pingclair's full-size
+development process — including HTTP/3, Layer 4 routing, the Admin API, ACME,
+benchmarks, release tooling, and unrelated CI the charter removes — and its
+presence is not a Petitclair commitment. Unqualified references to Pingclair mean
+upstream Pingclair, and the `pingclair` binary, `Pingclairfile` format, and
+`pingclair-*` crate names have not been renamed yet.
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Read these first
+
+[`docs/PETITCLAIR.md`](docs/PETITCLAIR.md) is the fork charter. It owns the
+fork's target and cut scope and takes precedence over inherited descriptions in
+this file.
 
 `AGENTS.md` is the operating manual and takes precedence over this file wherever
 they overlap. It covers the ghost-process trap, editing discipline (comment
@@ -16,11 +32,12 @@ defect:
 
 | Document | Owns |
 | --- | --- |
+| [`docs/PETITCLAIR.md`](docs/PETITCLAIR.md) | The fork charter: target role, first-cut scope, and fork rules. |
 | GitHub issues | Everything outstanding: the plan, defects found and left alone, compatibility gaps. One item, one issue, one place. Templates and labels are in `CONTRIBUTING.md`; `Closes #123` in a PR is what closes the item. **Replaced the local TODO and triage trackers in August 2026.** |
 | `docs/STATUS.md` | Which public claim has evidence behind it, and where. Three levels: code exists, local tests pass, verified on clean Linux. 🔒 Local only. |
 | `docs/guardrails/{testing,config,tls,proxy}.md` | Environment constraints and implementation rules, one file per subsystem. Every entry is a failure that already happened. `docs/GUARDRAILS.md` is the index over them, nothing more. |
-| `benchmarks/README.md` | Performance claims and methodology. Raw per-run evidence stays local under `benchmarks/results/`, never committed. |
-| `CHANGELOG.md` | What changed between releases, for someone upgrading. Written the same day as the change. |
+| `benchmarks/README.md` | Inherited upstream Pingclair benchmark methodology and claims; not a Petitclair claim. Raw per-run evidence stays local under `benchmarks/results/`, never committed. |
+| `CHANGELOG.md` | Inherited upstream Pingclair release history; Petitclair has no releases. |
 
 ### The engineering memory repository
 

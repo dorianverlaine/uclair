@@ -1,4 +1,9 @@
-# ⚠️ Pingclair implementation guardrails
+# ⚠️ Petitclair implementation guardrails
+
+> 🚧 **Inherited from upstream Pingclair.** This index and the subsystem files it
+> links describe the full-size server, including parts the Petitclair charter
+> removes, such as Layer 4 routing, HTTP/3, and the Admin API. See
+> [PETITCLAIR.md](PETITCLAIR.md) for the fork charter and current scope.
 
 > Read this **before** you change code or run a verification pass. Everything
 > recorded here is a hole somebody already fell into, not theoretical advice —

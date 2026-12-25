@@ -1,5 +1,9 @@
 # Pingclair Individual Contributor License Agreement
 
+> 🚧 **Fork note.** This agreement is inherited from upstream Pingclair and still
+> names Pingclair. The text has not been renamed for the Petitclair fork. See
+> [CONTRIBUTING.md](CONTRIBUTING.md) for the current caveat.
+
 Version 1.0
 
 Thank you for your interest in Pingclair (the "Project"), maintained by Dorian

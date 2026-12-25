@@ -1,3 +1,8 @@
+> 🚧 **Fork note.** This changelog is inherited from upstream
+> [Pingclair](https://github.com/dorianverlaine/pingclair). Its version numbers,
+> dates, download links, and release claims describe upstream Pingclair.
+> Petitclair has no releases and supports no versions listed here.
+
 ## [Unreleased]
 
 ## [0.3.0-alpha.6] - 2026-12-22

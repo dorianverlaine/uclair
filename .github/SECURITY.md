@@ -1,5 +1,13 @@
 # 🔐 Security policy
 
+> 🚧 **Fork note.** Petitclair is a work-in-progress fork of
+> [Pingclair](https://github.com/dorianverlaine/pingclair), being cut down for
+> the OpenWrt `uhttpd` replacement role. It is not a production web server and
+> has no releases. This policy is inherited from upstream Pingclair; the support,
+> release, response, and disclosure statements below describe upstream Pingclair,
+> not Petitclair. See [docs/PETITCLAIR.md](../docs/PETITCLAIR.md) for the fork
+> charter.
+
 Pingclair terminates TLS, authenticates requests, and forwards traffic for
 other people's applications. A defect here can remove a layer the operator
 believes is protecting them, so security reports are treated as first-class
@@ -14,6 +22,11 @@ vulnerability reporting:
 2. Click **Report a vulnerability**.
 3. Describe the problem, the configuration that triggers it, and the version.
 
+That form belongs to upstream Pingclair. No Petitclair-specific private reporting
+channel is documented yet; raise fork-specific reports privately with the
+maintainer, do not treat the upstream form as a Petitclair contact, and do not
+open a public issue with vulnerability details.
+
 Do not open a public issue, pull request, or discussion for a suspected
 vulnerability. A public report starts the clock for everyone, including the
 people who would use it, and removes the window in which a fix can be prepared.
@@ -27,47 +40,48 @@ people who would use it, and removes the window in which a fix can be prepared.
   leak, a request-smuggling primitive, or a correctness difference with a
   documented behaviour.
 
+Petitclair has no released versions, so report the commit and how the tree was
+built instead.
+
 A clear reproduction is worth more than a severity label; if the two disagree,
 the reproduction is what gets investigated.
 
 ## ⏱ What to expect
 
-Pingclair is maintained by one person, so these are targets rather than a
-contract:
+Petitclair has no published security response timelines, advisory process, or
+release channel yet. Upstream Pingclair is maintained by one person, so the
+targets below are upstream targets rather than a contract, and they are not a
+Petitclair promise:
 
 - an acknowledgement within a few days;
 - an initial assessment: severity, affected versions, and whether a fix is
   planned;
 - a coordinated advisory and a patched release when the report is valid.
 
-A report is never kept private indefinitely. The ceiling is 90 days from the
-report, and the aim is to publish an advisory with the fix well before it.
+Upstream aims never to keep a report private indefinitely. Its ceiling is 90
+days from the report, with an advisory and fix well before it.
 
 ## 🧭 Supported versions
 
-Pingclair is pre-1.0, so maintainers support the newest release on each
-maintained line:
-
-| Line | Status | Fixes |
-| --- | --- | --- |
-| `0.2.x` | latest stable | yes, as patch releases |
-| `0.3.0-alpha.x` | preview | yes; upgrade to the next alpha |
-| older releases | unsupported | upgrade to a supported line |
-
-`main` is development. A fix that exists there is not released until a tag is
-cut, and the release notes state which behaviour changed.
+Petitclair has no releases and no supported versions; it is a work in progress,
+not a production web server. Upstream Pingclair's release-support policy is in
+the [upstream repository](https://github.com/dorianverlaine/pingclair).
 
 ## 📣 Disclosure and credit
 
-A valid report is published as a GitHub security advisory (GHSA), with a CVE
+Petitclair has no advisory or release process yet. For upstream Pingclair, a
+valid report is published as a GitHub security advisory (GHSA), with a CVE
 requested when the impact warrants one. The advisory names the affected and
 patched versions, and the fix ships in the same release. Reporters are credited
 by name and link in the advisory unless they prefer to stay anonymous.
 
-There is no bug bounty. The project can offer a fix, an advisory, and public
-credit, not payment.
+There is no bug bounty. Upstream Pingclair can offer a fix, an advisory, and
+public credit, not payment.
 
 ## 🎯 Scope
+
+The inherited scope below includes upstream capabilities the fork's charter
+removes; the [charter](../docs/PETITCLAIR.md) governs what remains.
 
 In scope:
 

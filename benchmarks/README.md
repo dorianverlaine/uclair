@@ -1,5 +1,9 @@
 # Pingclair benchmarks
 
+> 🚧 **Inherited upstream Pingclair material.** Petitclair has published no
+> benchmarks and makes no performance claims. This harness is scheduled for
+> removal by [the fork charter](../docs/PETITCLAIR.md).
+
 No benchmark results are published in this repository; all historical data
 was cleared on 2026-08-03.
 
