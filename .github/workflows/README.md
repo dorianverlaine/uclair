@@ -22,11 +22,13 @@ one required status.
 | `repo-checks.yml` | workflow_call | Repository invariant helpers, blob-size policy |
 | `codespell.yml` | workflow_call | Spelling check |
 | `docs-lint.yml` | workflow_call | Markdown structure check |
+| `openwrt-e2e.yml` | workflow_call, dispatch | Static `aarch64-unknown-linux-musl` build + real OpenWrt 25.12.1 (`ubusd`/`rpcd`/LuCI/`uhttpd` parity) E2E |
 | `blob-size-policy.yml` | workflow_call | 512 KB blob budget with allowlist |
 | `codeql.yml` | weekly schedule, dispatch | Advisory CodeQL analysis, outside the merge gate |
 
-All jobs run on GitHub-hosted `ubuntu-24.04-arm` runners. The fork has no
-Docker/container step and does not use the upstream builder image.
+All jobs run on GitHub-hosted `ubuntu-24.04-arm` runners. `openwrt-e2e.yml`
+pulls the pinned 4.8 MB official OpenWrt 25.12.1 `armsr/armv8` rootfs image by
+digest; none of the other jobs use Docker or the upstream builder image.
 
 ## Local gate
 

@@ -50,6 +50,11 @@ jobs:
     uses: ./.github/workflows/docs-lint.yml
     secrets: inherit
 
+  openwrt-e2e:
+    name: OpenWrt 25.12.1 E2E
+    uses: ./.github/workflows/openwrt-e2e.yml
+    secrets: inherit
+
   blob-size-policy:
     name: Blob size policy
     uses: ./.github/workflows/blob-size-policy.yml
@@ -66,6 +71,7 @@ jobs:
       - repo-checks
       - codespell
       - docs-lint
+      - openwrt-e2e
       - blob-size-policy
     runs-on: ubuntu-24.04-arm
     steps:
