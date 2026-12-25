@@ -8,6 +8,8 @@ mod certs;
 mod cgi;
 mod cli;
 mod server;
+mod ubus;
+mod ubus_wire;
 mod uci;
 
 use crate::cli::Cli;

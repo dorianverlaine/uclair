@@ -6,6 +6,7 @@
 
 use crate::certs::{DynamicCertResolver, site_names, validate_tls_certificate_sources};
 use crate::cgi::{self, CgiConfig, CgiRequestMeta};
+use crate::ubus::{MAX_UBUS_POST_BYTES, UbusConfig, UbusHandler};
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::combinators::BoxBody;
@@ -68,10 +69,11 @@ impl futures_core::Stream for StreamingFileBody {
 /// 📏 Ceiling on buffered CGI request bodies (16 MiB, covering LuCI firmware/backup uploads).
 const MAX_CGI_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// 🧱 One bound listener serving CGI/ucode and static files.
+/// 🧱 One bound listener serving `/ubus`, CGI/ucode, and static files.
 struct ListenerState {
     file_server: Arc<FileServer>,
     cgi: Option<CgiConfig>,
+    ubus: Option<Arc<UbusHandler>>,
     local_addr: SocketAddr,
     is_tls: bool,
 }
@@ -81,6 +83,7 @@ struct ListenerState {
 pub(crate) fn run_server(
     config: UclairConfig,
     cgi_configs: Vec<Option<CgiConfig>>,
+    ubus_configs: Vec<Option<UbusConfig>>,
 ) -> anyhow::Result<()> {
     validate_tls_certificate_sources(&config)?;
 
@@ -96,12 +99,13 @@ pub(crate) fn run_server(
             .build()?
     };
 
-    runtime.block_on(run_async(config, cgi_configs))
+    runtime.block_on(run_async(config, cgi_configs, ubus_configs))
 }
 
 async fn run_async(
     config: UclairConfig,
     cgi_configs: Vec<Option<CgiConfig>>,
+    ubus_configs: Vec<Option<UbusConfig>>,
 ) -> anyhow::Result<()> {
     if config.servers.is_empty() {
         anyhow::bail!("🚫 No servers configured");
@@ -138,6 +142,11 @@ async fn run_async(
     for (idx, server) in config.servers.iter().enumerate() {
         let file_server = Arc::new(build_file_server(server));
         let cgi = cgi_configs.get(idx).cloned().flatten();
+        let ubus = ubus_configs
+            .get(idx)
+            .cloned()
+            .flatten()
+            .map(|cfg| Arc::new(UbusHandler::new(cfg)));
 
         let tls_acceptor = if let Some(tls) = &server.tls {
             let resolver = Arc::new(
@@ -168,6 +177,7 @@ async fn run_async(
             let state = Arc::new(ListenerState {
                 file_server: Arc::clone(&file_server),
                 cgi: cgi.clone(),
+                ubus: ubus.clone(),
                 local_addr: addr,
                 is_tls,
             });
@@ -237,6 +247,44 @@ async fn handle_request(
     let method = req.method().clone();
     let version = req.version();
     let is_head = method == Method::HEAD;
+
+    // 🛡️ Dispatch hardened `/ubus` JSON-RPC requests before CGI and static files.
+    if let Some(ubus) = &state.ubus
+        && let Some(subpath) = ubus.match_subpath(req.uri().path())
+    {
+        let subpath = subpath.to_string();
+        let headers = req.headers().clone();
+        let body = if method == Method::POST {
+            match Limited::new(req.into_body(), MAX_UBUS_POST_BYTES)
+                .collect()
+                .await
+            {
+                Ok(c) => c.to_bytes(),
+                Err(_) => {
+                    return text_response(StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n");
+                }
+            }
+        } else {
+            Bytes::new()
+        };
+        let resp = ubus.handle_http(&method, &subpath, &headers, &body).await;
+        let mut builder = Response::builder().status(resp.status);
+        for (name, val) in &resp.headers {
+            builder = builder.header(name, val);
+        }
+        builder = builder.header(header::CONTENT_LENGTH, resp.body.len());
+        let resp_body = if is_head {
+            empty_body()
+        } else {
+            full_body(resp.body)
+        };
+        return builder.body(resp_body).unwrap_or_else(|_| {
+            text_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500 Internal Server Error\n",
+            )
+        });
+    }
 
     // 🐚 Dispatch CGI / ucode requests when the path matches `cgi_prefix` or `ucode_prefix`.
     if let Some(cgi_cfg) = &state.cgi

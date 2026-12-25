@@ -22,7 +22,7 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                 .or(path)
                 .unwrap_or_else(|| DEFAULT_UCI_PATH.to_string());
             let compiled = super::config::load(&config_path, adapter)?;
-            run_server(compiled.config, compiled.cgi)
+            run_server(compiled.config, compiled.cgi, compiled.ubus)
         }
 
         Commands::Validate {
@@ -85,7 +85,7 @@ pub(crate) fn run(command: Commands) -> anyhow::Result<()> {
                 }],
                 ..Default::default()
             };
-            run_server(config, vec![None])
+            run_server(config, vec![None], vec![None])
         }
 
         Commands::Version => {

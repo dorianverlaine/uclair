@@ -36,7 +36,8 @@ pub(crate) fn load(path: &str, adapter: Option<ConfigAdapter>) -> anyhow::Result
         ConfigAdapter::Json => {
             let config: UclairConfig = serde_json::from_str(&source)?;
             let cgi = vec![None; config.servers.len()];
-            Ok(CompiledUci { config, cgi })
+            let ubus = vec![None; config.servers.len()];
+            Ok(CompiledUci { config, cgi, ubus })
         }
     }
 }

@@ -8,6 +8,7 @@
 //! UCI configuration (and without carrying the 43k-line Caddyfile compiler).
 
 use crate::cgi::{CgiConfig, DEFAULT_SCRIPT_TIMEOUT, UcodePrefix};
+use crate::ubus::{DEFAULT_UBUS_SOCKET, UbusConfig};
 use std::path::PathBuf;
 use std::time::Duration;
 use uclair_core::config::{
@@ -28,6 +29,9 @@ pub(crate) struct UhttpdSection {
     pub(crate) cgi_prefix: Option<String>,
     pub(crate) ucode_prefix: Vec<String>,
     pub(crate) ubus_prefix: Option<String>,
+    pub(crate) ubus_socket: Option<String>,
+    pub(crate) ubus_cors: bool,
+    pub(crate) ubus_noauth: bool,
     pub(crate) script_timeout: Option<u64>,
     pub(crate) max_requests: Option<u64>,
     pub(crate) max_connections: Option<u64>,
@@ -85,14 +89,15 @@ pub(crate) fn parse_uhttpd_uci(source: &str) -> anyhow::Result<Vec<UhttpdSection
     Ok(sections)
 }
 
-/// 🧾 Compiled UCI configuration plus per-server CGI/ucode settings.
+/// 🧾 Compiled UCI configuration plus per-server CGI/ucode and `/ubus` settings.
 pub(crate) struct CompiledUci {
     pub(crate) config: UclairConfig,
     pub(crate) cgi: Vec<Option<CgiConfig>>,
+    pub(crate) ubus: Vec<Option<UbusConfig>>,
 }
 
 /// 🧾 Compiles `/etc/config/uhttpd` UCI text directly into [`UclairConfig`]
-/// plus per-server [`CgiConfig`] metadata.
+/// plus per-server [`CgiConfig`] and [`UbusConfig`] metadata.
 pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUci> {
     let sections = parse_uhttpd_uci(source)?;
     if sections.is_empty() {
@@ -101,6 +106,7 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
 
     let mut servers = Vec::new();
     let mut cgi_configs = Vec::new();
+    let mut ubus_configs = Vec::new();
     for section in sections {
         let home = section.home.clone().unwrap_or_else(|| "/www".to_string());
         let index = if section.index_page.is_empty() {
@@ -109,6 +115,10 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
             section.index_page.clone()
         };
 
+        let timeout = section
+            .script_timeout
+            .map(Duration::from_secs)
+            .unwrap_or(DEFAULT_SCRIPT_TIMEOUT);
         let ucode_prefixes: Vec<UcodePrefix> = section
             .ucode_prefix
             .iter()
@@ -119,14 +129,21 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
                 docroot: PathBuf::from(&home),
                 cgi_prefix: section.cgi_prefix.clone(),
                 ucode_prefixes,
-                script_timeout: section
-                    .script_timeout
-                    .map(Duration::from_secs)
-                    .unwrap_or(DEFAULT_SCRIPT_TIMEOUT),
+                script_timeout: timeout,
             })
         } else {
             None
         };
+        let section_ubus = section.ubus_prefix.as_ref().map(|prefix| UbusConfig {
+            prefix: prefix.clone(),
+            socket_path: section
+                .ubus_socket
+                .clone()
+                .unwrap_or_else(|| DEFAULT_UBUS_SOCKET.to_string()),
+            cors: section.ubus_cors,
+            noauth: section.ubus_noauth,
+            timeout,
+        });
 
         let static_route = RouteConfig {
             path: "/".to_string(),
@@ -158,6 +175,7 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
                 ..Default::default()
             });
             cgi_configs.push(section_cgi.clone());
+            ubus_configs.push(section_ubus.clone());
         }
 
         if !section.listen_https.is_empty() {
@@ -186,6 +204,7 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
                 ..Default::default()
             });
             cgi_configs.push(section_cgi);
+            ubus_configs.push(section_ubus);
         }
     }
 
@@ -205,6 +224,7 @@ pub(crate) fn compile_uhttpd_uci_full(source: &str) -> anyhow::Result<CompiledUc
             ..Default::default()
         },
         cgi: cgi_configs,
+        ubus: ubus_configs,
     })
 }
 
@@ -231,6 +251,9 @@ fn apply_uhttpd_field(
         "cgi_prefix" => section.cgi_prefix = Some(value),
         "ucode_prefix" => section.ucode_prefix.push(value),
         "ubus_prefix" => section.ubus_prefix = Some(value),
+        "ubus_socket" => section.ubus_socket = Some(value),
+        "ubus_cors" => section.ubus_cors = matches!(value.as_str(), "1" | "true" | "on"),
+        "ubus_noauth" => section.ubus_noauth = matches!(value.as_str(), "1" | "true" | "on"),
         "script_timeout" => {
             section.script_timeout = Some(value.parse::<u64>().map_err(|err| {
                 anyhow::anyhow!("UCI line {line_no}: invalid `script_timeout` `{value}`: {err}")
@@ -374,5 +397,29 @@ config cert 'defaults'
         let tls = cfg.servers[1].tls.as_ref().unwrap();
         assert_eq!(tls.cert.as_deref(), Some("/etc/uhttpd.crt"));
         assert_eq!(tls.key.as_deref(), Some("/etc/uhttpd.key"));
+    }
+
+    #[test]
+    fn compiles_ubus_options_into_per_listener_config() {
+        let compiled = compile_uhttpd_uci_full(
+            r#"
+config uhttpd 'main'
+    list listen_http '127.0.0.1:8080'
+    option home '/www'
+    option ubus_prefix '/ubus'
+    option ubus_socket '/tmp/test-ubus.sock'
+    option ubus_cors '1'
+    option ubus_noauth '0'
+    option script_timeout '15'
+"#,
+        )
+        .unwrap();
+        assert_eq!(compiled.ubus.len(), 1);
+        let ubus = compiled.ubus[0].as_ref().unwrap();
+        assert_eq!(ubus.prefix, "/ubus");
+        assert_eq!(ubus.socket_path, "/tmp/test-ubus.sock");
+        assert!(ubus.cors);
+        assert!(!ubus.noauth);
+        assert_eq!(ubus.timeout, Duration::from_secs(15));
     }
 }
