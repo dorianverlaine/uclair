@@ -10,9 +10,6 @@ mod nested_handles;
 #[path = "integration/scheme_ports.rs"]
 mod scheme_ports;
 
-#[path = "integration/automatic_https_policy.rs"]
-mod automatic_https_policy;
-
 #[path = "integration/log_channel_reload.rs"]
 mod log_channel_reload;
 
@@ -25,9 +22,6 @@ mod encode_trailers;
 
 #[path = "integration/cli_tls_validate.rs"]
 mod cli_tls_validate;
-
-#[path = "integration/dns01_tls_auto.rs"]
-mod dns01_tls_auto;
 
 #[path = "integration/idn.rs"]
 mod idn;
@@ -71,15 +65,8 @@ mod http_proxy_protocol;
 mod response_replace;
 
 // 📦 Legacy flat public ACME certificate migration to Caddy's three-file layout (#365).
-#[path = "integration/cert_store_migration.rs"]
-mod cert_store_migration;
-
-#[path = "integration/cert_export_dir.rs"]
-mod cert_export_dir;
 
 // 🏛️ Custom ACME CA, root trust bundles, and `preferred_chains` (#301).
-#[path = "integration/custom_acme_ca.rs"]
-mod custom_acme_ca;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};

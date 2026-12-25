@@ -1,33 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Dorian Verlaine
 
-//! Pingclair TLS Module
+//! Petitclair TLS module.
 //!
-//! TLS/HTTPS automation including:
-//! - ACME protocol (Let's Encrypt)
-//! - Certificate storage and management
-//! - Automatic HTTPS
-//! - HTTP/3 (QUIC) support
+//! Manual PEM certificate loading and validation, plus the shared JWT and
+//! bounded HTTP fetch helpers that still live beside it. ACME, DNS-01, the
+//! internal CA, and the persistent certificate store were removed as part of
+//! the OpenWrt `uhttpd` cut.
 
-pub mod account_store;
-pub mod acme;
-pub mod auto_https;
-pub mod cert_store;
-pub mod dns01;
 pub mod http_fetch;
-pub mod internal_ca;
 pub mod jwt;
 pub mod manager;
-pub mod persistent_challenge_handler;
-/// 🔐 The owner-only atomic writer, shared with everything that puts a
+/// The owner-only atomic writer, shared with everything that puts a
 /// secret on disk. See the module docs for why there is exactly one.
 pub mod secure_file;
 
-pub use acme::{
-    AcmeClient, AcmeError, Certificate, ChainPreference, ChallengeHandler, ChallengeResponse,
-    ChallengeType, IssuerPolicy, load_trust_roots,
-};
-pub use auto_https::{AutoHttps, AutoHttpsConfig, AutoHttpsError, SiteAcmeIssuerConfig};
-pub use cert_store::{CertStore, CertStoreError};
-pub use internal_ca::{InternalCa, InternalCaError};
 pub use manager::TlsManager;

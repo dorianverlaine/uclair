@@ -106,9 +106,6 @@ anyhow = "1"
 # CLI
 clap = { version = "4", features = ["derive"] }
 
-# File system
-dirs = "7"
-
 # 🔐 Password hashing support.
 bcrypt = "0.19"
 

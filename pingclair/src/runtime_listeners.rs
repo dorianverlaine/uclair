@@ -412,12 +412,6 @@ impl ConfigPublisher for RuntimeListeners {
 
         pingclair_proxy::server::configure_response_cache(&config.servers);
         self.tls_manager.publish_manual_certs(prepared_manual_certs);
-        // 🌐 Republish the names a public CA may be asked about. Without this a
-        // reload that adds a `tls auto` site would fail closed forever — the
-        // site would serve, the resolver would decline to ask for its
-        // certificate, and nothing would say why.
-        self.tls_manager
-            .set_public_issuance_domains(crate::certs::public_issuance_domains(config));
         for (address, client_auth, routes) in targets {
             self.listener_policies.read()[&address].publish(client_auth, routes);
             tracing::info!(listener = %address, "♻️ Published listener configuration");

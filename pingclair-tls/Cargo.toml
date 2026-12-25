@@ -6,66 +6,34 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "TLS and ACME automation for Pingclair"
+description = "Manual TLS certificate loading and shared JWT/HTTP helpers for Petitclair"
 
 [dependencies]
-
 tokio.workspace = true
-async-trait.workspace = true
 tracing.workspace = true
 rustls.workspace = true
-rcgen.workspace = true
 x509-parser.workspace = true
 serde.workspace = true
+serde_json = "1"
 thiserror.workspace = true
-
-# ACME (Let's Encrypt)
-instant-acme = "0.8"
-tokio-rustls = "0.26"
-
-# Certificate parsing
 rustls-pemfile = "2"
 
-# ☁️ The DNS-01 provider's HTTP client. Every one of these is already linked
-# into the binary through `instant-acme`, which depends on them unconditionally
-# with these same features — naming them here only makes the API reachable and
-# adds no crate to the dependency tree. Deliberately not reqwest.
+# Bounded HTTP client used by `jwt::jwks` and `trusted_proxy_sources`.
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "tokio"] }
 hyper-rustls = { version = "0.27", features = ["http1", "webpki-roots"] }
 http-body-util = "0.1"
 
-# 🔐 Request signing for the AliDNS and DNSPod DNS-01 providers. Both crates
-# are already in the dependency tree — `ring` through `rustls`, which the
-# Cloudflare provider's client already names, and `base64` through
-# `instant-acme` — so declaring them here only makes their APIs reachable and
-# adds nothing to the resolved graph. Deliberately not `hmac` + `sha1` +
-# `sha2`: three new crates to compute the same HMAC-SHA1 and HMAC-SHA256 that
-# `ring` already provides.
+# Signature verification and base64 decoding for JWT.
 ring = "0.17"
 base64 = "0.22"
 
-# 🔎 Checking a TXT record has propagated and sending RFC 2136 TSIG updates.
-# Already in the tree via `hickory-resolver`; `dnssec-ring` enables TSIG
-# signing and verification using `ring`, `bitflags`, `rustls-pki-types`, and
-# `time`, all already present in `Cargo.lock`.
-hickory-resolver.workspace = true
-hickory-proto = { version = "0.26", features = ["dnssec-ring"] }
-
-# Serialization
-serde_json = "1"
-
-# File system
-dirs.workspace = true
 parking_lot = "0.12"
-# 🗺️ The challenge policy is published once and read by every issuance.
 arc-swap.workspace = true
 
 [dev-dependencies]
-# 🧪 Test-only: every use is inside a `#[cfg(test)]` module, so this must not
-# compile into the release binary's dependency graph.
+rcgen.workspace = true
 tempfile = "3"
-# 🧪 Captures what the store logs, for tests about warnings it must not emit.
 tracing-subscriber.workspace = true
 
 [lints]

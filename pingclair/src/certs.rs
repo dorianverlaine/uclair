@@ -372,70 +372,7 @@ impl TlsAccept for DynamicCertResolver {
 /// about: `tls auto` sites not covered by the internal authority or a manual
 /// certificate.
 ///
-/// This is the allowlist the resolver checks before any ACME work, and the
-/// reason it exists is that the name in a handshake is chosen by whoever
-/// dialled the socket. Without a list, an unrecognised name went straight to a
-/// public CA — so a stranger picked the name and the server did the work.
-///
-/// 🃏 Wildcards stay in, spelled as written, because a `*.example.com` site
-/// proved by DNS-01 legitimately covers the names underneath it. The catch-all
-/// spellings — `_`, `*`, and a bare `:port` label — stay out: "this site
-/// answers to anything" says which requests to route, not which names are
-/// worth asking a certificate authority about, and reading it as the latter is
-/// the whole defect.
-pub(crate) fn public_issuance_domains(
-    config: &pingclair_core::config::PingclairConfig,
-) -> Vec<String> {
-    // 🔐 `auto_https ignore_loaded_certs` changes which names are *candidates*
-    // for automation, which is why this reads as two questions rather than one
-    // loosened clause. Caddy asks them separately (v2.11.4,
-    // `modules/caddyhttp/autohttps.go:199-214`): every hostname of the server
-    // is a candidate, and a name with a certificate already loaded is skipped
-    // unless this flag is set. The two halves matter apart, because a site that
-    // names its own certificate file is exactly the site Caddy would skip — so
-    // "relax the skip but still require `tls.auto`" would describe a
-    // configuration nobody can write, and the flag would do nothing for an
-    // operator migrating a Caddyfile.
-    //
-    // 🛡️ The consequence is real and intended: with the flag, a site that
-    // loaded its own certificate does talk to a certificate authority. That is
-    // what the option is for — a placeholder certificate that is about to be
-    // replaced by a real one — and it is why the flag is opt-in and explicit
-    // rather than inferred.
-    //
-    // 📌 Read once, here, rather than per site: the answer is the same for
-    // every site and cannot change while this function runs.
-    let ignore_loaded =
-        config.global.auto_https == pingclair_core::config::AutoHttpsMode::IgnoreLoadedCerts;
-    config
-        .servers
-        .iter()
-        .filter(|server| {
-            server.tls.as_ref().is_some_and(|tls| {
-                if tls.internal {
-                    return false;
-                }
-                if ignore_loaded {
-                    tls.auto || tls.cert.is_some()
-                } else {
-                    tls.auto && tls.cert.is_none()
-                }
-            })
-        })
-        .flat_map(|server| {
-            // 🧭 JSON documents may carry hostnames in `names` while `name`
-            // stays the listener label; issuance must honor both shapes.
-            server.site_names().iter().cloned()
-        })
-        .filter(|name| pingclair_core::config::is_valid_public_issuance_name(name))
-        .collect()
-}
-
-/// 🔐 Refuses any TLS-terminating site that has no usable certificate source.
-///
-/// A TLS listener with neither an internal authority, a manual cert/key pair,
-/// nor automatic ACME issuance on a concrete hostname would otherwise pass
-/// startup and drop every TLS handshake with no certificate (#348).
+/// Refuses any TLS-terminating site that does not provide a manual cert/key pair.
 pub(crate) fn validate_tls_certificate_sources(
     config: &pingclair_core::config::PingclairConfig,
 ) -> anyhow::Result<()> {
@@ -461,45 +398,32 @@ pub(crate) fn validate_tls_certificate_sources(
 
         let Some(tls) = &server.tls else {
             anyhow::bail!(
-                "site `{label}` terminates TLS on {} but has no certificate source \
-                 (`tls auto`, `tls internal`, or `tls <cert> <key>`)",
+                "site `{label}` terminates TLS on {} but has no manual certificate pair (`tls <cert> <key>`)",
                 tls_addresses.join(", ")
             );
         };
 
-        let has_manual = tls.cert.is_some() && tls.key.is_some();
-        if tls.internal || has_manual {
+        if tls.cert.is_some() && tls.key.is_some() {
             continue;
         }
 
-        if tls.auto {
-            // 🚫 `auto_https off` turns off `AutoHttps` acquisition globally,
-            // so `tls.auto` cannot obtain a certificate under that mode.
-            if config.global.auto_https == pingclair_core::config::AutoHttpsMode::Off {
-                anyhow::bail!(
-                    "site `{label}` requests automatic ACME certificate issuance, which cannot be \
-                     used while global `auto_https off` disables certificate acquisition; remove \
-                     `auto_https off` or configure `tls internal` or `tls <cert> <key>`"
-                );
-            }
-            match pingclair_core::config::validate_public_issuance_names(site_names(server)) {
-                Ok(()) => continue,
-                Err(Some(invalid)) => anyhow::bail!(
-                    "site `{label}` enables automatic public TLS, but subject `{invalid}` is not \
-                     a valid public DNS hostname; provide public domain names or configure \
-                     `tls internal` / a manual certificate"
-                ),
-                Err(None) => anyhow::bail!(
-                    "site `{label}` enables automatic public TLS but has no valid public DNS \
-                     hostname to issue a certificate for; provide a public domain name or \
-                     configure `tls internal` / a manual certificate"
-                ),
-            }
+        if tls.internal {
+            anyhow::bail!(
+                "site `{label}` configures `tls internal`, which has been removed from Petitclair; \
+                 configure a manual certificate and key pair (`tls <cert> <key>`)"
+            );
         }
+
+        if tls.auto {
+            anyhow::bail!(
+                "site `{label}` requests automatic ACME certificate issuance, which has been \
+                 removed from Petitclair; configure a manual certificate and key pair (`tls <cert> <key>`)"
+            );
+        }
+
         anyhow::bail!(
-            "site `{label}` terminates TLS on {} without a certificate source \
-             (`tls auto`, `tls internal`, or `tls <cert> <key>`); configure a certificate \
-             source or serve plaintext on a non-HTTPS port",
+            "site `{label}` terminates TLS on {} without a manual certificate pair \
+             (`tls <cert> <key>`); configure one or serve plaintext on a non-HTTPS port",
             tls_addresses.join(", ")
         );
     }
@@ -507,81 +431,7 @@ pub(crate) fn validate_tls_certificate_sources(
     Ok(())
 }
 
-/// 🔐 Validates the global and per-site ACME CA root PEM bundles on disk before
-/// listeners start.
-pub(crate) fn validate_acme_ca_roots(
-    config: &pingclair_core::config::PingclairConfig,
-) -> anyhow::Result<()> {
-    if let Some(root) = config.global.acme_ca_root.as_deref() {
-        let paths = [std::path::PathBuf::from(root)];
-        pingclair_tls::acme::load_trust_roots(&paths).map_err(|error| {
-            anyhow::anyhow!("🔐 global `acme_ca_root` {root} could not be loaded: {error}")
-        })?;
-    }
-    for server in &config.servers {
-        let Some(tls) = &server.tls else {
-            continue;
-        };
-        if tls.ca_roots.is_empty() {
-            continue;
-        }
-        let label = server
-            .name
-            .as_deref()
-            .or_else(|| server.names.first().map(String::as_str))
-            .unwrap_or("_");
-        let paths: Vec<std::path::PathBuf> =
-            tls.ca_roots.iter().map(std::path::PathBuf::from).collect();
-        pingclair_tls::acme::load_trust_roots(&paths).map_err(|error| {
-            anyhow::anyhow!("🔐 site `{label}` `tls.ca_root` bundle could not be loaded: {error}")
-        })?;
-    }
-    Ok(())
-}
-
-/// 🚀 Collects the hostnames that need eager ACME issuance at startup.
-///
-/// 🃏 Wildcards are included, because a wildcard site now orders the wildcard
-/// itself: `*.example.com` is one order and one leaf for every name the site
-/// serves, and obtaining it at startup is what keeps the first visitor from
-/// paying for it. A wildcard that needs DNS-01 therefore does its propagation
-/// wait during startup rather than inside somebody's handshake.
-pub(crate) fn eager_issuance_domains(
-    config: &pingclair_core::config::PingclairConfig,
-) -> Vec<String> {
-    public_issuance_domains(config)
-}
-
-/// 🔄 Collects the per-site renewal windows this configuration asked for.
-///
-/// The keys are names a certificate can actually carry — the site's hostnames,
-/// not its listener label — because that is what the store matches a
-/// certificate against when it decides which policy is whose. A site with no
-/// names of its own falls back to `name`, the same way issuance does, and a
-/// site that wrote no ratio contributes nothing and keeps the global default.
-pub(crate) fn site_renewal_windows(
-    config: &pingclair_core::config::PingclairConfig,
-) -> HashMap<String, f64> {
-    let mut windows = HashMap::new();
-    for server in &config.servers {
-        let Some(ratio) = server.tls.as_ref().and_then(|tls| tls.renewal_window_ratio) else {
-            continue;
-        };
-        let names = if server.names.is_empty() {
-            server.name.iter().cloned().collect::<Vec<_>>()
-        } else {
-            server.names.clone()
-        };
-        for name in names {
-            if !name.is_empty() {
-                windows.insert(name, ratio);
-            }
-        }
-    }
-    windows
-}
-
-/// 🏠 Every name one site answers to, which is every name it needs a
+/// Every name one site answers to, which is every name it needs a
 /// certificate for.
 ///
 /// A site written `*.example.com, example.com` keeps its first address in
@@ -602,281 +452,9 @@ pub(crate) fn site_names(server: &pingclair_core::config::ServerConfig) -> &[Str
 mod tests {
     use super::*;
 
-    /// 🚀 Only `tls auto` hostnames qualify for eager issuance; internal and
-    /// manual sites are excluded, and a wildcard site is included as itself.
+    /// Refuses any TLS-terminating site without a manual certificate pair.
     #[test]
-    fn eager_issuance_domains_excludes_internal_and_manual_only() {
-        use pingclair_core::config::{ServerConfig, TlsConfig};
-
-        let auto = ServerConfig {
-            name: Some("auto.example".to_string()),
-            tls: Some(TlsConfig {
-                auto: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let internal = ServerConfig {
-            name: Some("internal.example".to_string()),
-            tls: Some(TlsConfig {
-                auto: true,
-                internal: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let manual = ServerConfig {
-            name: Some("manual.example".to_string()),
-            tls: Some(TlsConfig {
-                auto: true,
-                cert: Some("/certs/fullchain.pem".to_string()),
-                key: Some("/certs/key.pem".to_string()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let wildcard = ServerConfig {
-            name: Some("*.example.com".to_string()),
-            tls: Some(TlsConfig {
-                auto: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let plain = ServerConfig {
-            name: Some("plain.example".to_string()),
-            tls: None,
-            ..Default::default()
-        };
-        let json_shape = ServerConfig {
-            name: Some("default".to_string()),
-            names: vec!["json.example".to_string()],
-            tls: Some(TlsConfig {
-                auto: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-
-        let config = pingclair_core::config::PingclairConfig {
-            servers: vec![auto, internal, manual, wildcard, plain, json_shape],
-            ..Default::default()
-        };
-        assert_eq!(
-            eager_issuance_domains(&config),
-            vec!["auto.example", "*.example.com", "json.example"],
-            "a wildcard site is issued at startup as one leaf for the names under it"
-        );
-
-        // 🃏 The allowlist and the eager list now agree about the wildcard: it
-        // is a name the configuration asked for, not a pattern that only
-        // authorises others.
-        assert_eq!(
-            public_issuance_domains(&config),
-            vec!["auto.example", "*.example.com", "json.example"]
-        );
-    }
-
-    /// 🔐 `ignore_loaded_certs` un-skips the site Caddy would have skipped.
-    ///
-    /// The site under test spells its certificate the way both Caddy and this
-    /// build accept it — `tls <cert> <key>`, which leaves `auto` alone. That
-    /// detail is the test: an implementation that merely stopped checking
-    /// `tls.cert` would still require `tls.auto`, and no such site can be
-    /// written in the DSL, so the flag would look implemented while doing
-    /// nothing for the configurations it exists for.
-    ///
-    /// 🛡️ The last case pins the other half. `internal` names come from the
-    /// local authority and must never reach a public one, flag or no flag —
-    /// that is an authority boundary, not an automation preference.
-    #[test]
-    fn ignore_loaded_certs_automates_a_site_that_loaded_its_own_certificate() {
-        use pingclair_core::config::{AutoHttpsMode, PingclairConfig, ServerConfig, TlsConfig};
-
-        let loaded = || ServerConfig {
-            name: Some("loaded.example".to_string()),
-            tls: Some(TlsConfig {
-                auto: false,
-                cert: Some("/certs/fullchain.pem".to_string()),
-                key: Some("/certs/key.pem".to_string()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let plain_auto = || ServerConfig {
-            name: Some("auto.example".to_string()),
-            tls: Some(TlsConfig {
-                auto: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let internal = || ServerConfig {
-            name: Some("internal.example".to_string()),
-            tls: Some(TlsConfig {
-                internal: true,
-                cert: Some("/certs/fullchain.pem".to_string()),
-                key: Some("/certs/key.pem".to_string()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-
-        let config = |mode| PingclairConfig {
-            global: pingclair_core::config::GlobalConfig {
-                auto_https: mode,
-                ..Default::default()
-            },
-            servers: vec![loaded(), plain_auto(), internal()],
-            ..Default::default()
-        };
-
-        assert_eq!(
-            public_issuance_domains(&config(AutoHttpsMode::On)),
-            vec!["auto.example"],
-            "by default a loaded certificate is the operator's answer, and the \
-             certificate authority is not consulted about that name"
-        );
-        assert_eq!(
-            public_issuance_domains(&config(AutoHttpsMode::IgnoreLoadedCerts)),
-            vec!["loaded.example", "auto.example"],
-            "with the flag the loaded certificate no longer excuses the name, \
-             and the internal site is still out — its authority is local, so \
-             un-skipping it can never mean asking a public CA"
-        );
-    }
-
-    /// 🔄 Per-site renewal windows are keyed by hostname, not by listener label.
-    ///
-    /// 🚩 The key is the whole test. A site's `name` is a listener label — `_`
-    /// for a port-only site, or a JSON document's arbitrary label — and the
-    /// store matches a policy against a *certificate's* names. Keying by the
-    /// label would produce a map that always misses, so the option would look
-    /// implemented and change nothing, which is the failure mode this whole
-    /// batch exists to remove.
-    #[test]
-    fn site_renewal_windows_are_keyed_by_hostname() {
-        use pingclair_core::config::{PingclairConfig, ServerConfig, TlsConfig};
-
-        let with_window = |names: Vec<&str>, name: &str, ratio: f64| ServerConfig {
-            name: Some(name.to_string()),
-            names: names.into_iter().map(|n| n.to_string()).collect(),
-            tls: Some(TlsConfig {
-                renewal_window_ratio: Some(ratio),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-
-        let config = PingclairConfig {
-            servers: vec![
-                // 🧭 A JSON-shaped site: a label in `name`, hostnames in `names`.
-                with_window(vec!["a.example", "b.example"], "srv0", 0.25),
-                // 🧭 A DSL site: the hostname is both.
-                with_window(Vec::new(), "c.example", 0.5),
-                // 🚫 No ratio: contributes nothing, so it keeps the default.
-                ServerConfig {
-                    name: Some("d.example".to_string()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-
-        let windows = site_renewal_windows(&config);
-        assert_eq!(windows.get("a.example"), Some(&0.25));
-        assert_eq!(windows.get("b.example"), Some(&0.25));
-        assert_eq!(
-            windows.get("c.example"),
-            Some(&0.5),
-            "a site with no names of its own falls back to its name, as issuance does"
-        );
-        assert_eq!(
-            windows.len(),
-            3,
-            "only the sites that asked for a window: {windows:?}"
-        );
-    }
-
-    /// 🕳️ A catch-all site authorises no public issuance.
-    ///
-    /// This is the difference between routing and issuance, and conflating the
-    /// two is the whole defect. `_` means "answer for whatever arrives", which
-    /// is a statement about which requests this site handles. Read as a
-    /// certificate policy it says "ask a public CA about any name a stranger
-    /// cares to put in a ClientHello" — which is not something any operator
-    /// ever asked for.
-    #[test]
-    fn catch_all_sites_authorise_no_public_issuance() {
-        use pingclair_core::config::{ServerConfig, TlsConfig};
-
-        let auto_tls = || {
-            Some(TlsConfig {
-                auto: true,
-                ..Default::default()
-            })
-        };
-        let named = |name: &str| ServerConfig {
-            name: Some(name.to_string()),
-            tls: auto_tls(),
-            ..Default::default()
-        };
-
-        let config = pingclair_core::config::PingclairConfig {
-            servers: vec![
-                named("_"),
-                named("*"),
-                named(":8443"),
-                named(""),
-                // 🚫 A wildcard that is not `*.suffix` cannot be issued for and
-                // must not widen the list either.
-                named("a.*.example.com"),
-                named("real.example"),
-            ],
-            ..Default::default()
-        };
-
-        assert_eq!(public_issuance_domains(&config), vec!["real.example"]);
-    }
-
-    /// 🔗 A CA bundle carries the leaf and its intermediates; keep all of them.
-    #[test]
-    fn parsing_a_bundle_keeps_every_certificate_after_the_leaf() {
-        let leaf = certificate_pem("leaf.test");
-        let intermediate = certificate_pem("intermediate.test");
-
-        let single = parse_certificate_chain(&leaf).expect("a lone leaf parses");
-        assert_eq!(single.len(), 1);
-
-        let bundle = format!("{leaf}{intermediate}");
-        let chain = parse_certificate_chain(&bundle).expect("a bundle parses");
-        assert_eq!(
-            chain.len(),
-            2,
-            "the intermediate was dropped; clients cannot build a trust path without it"
-        );
-
-        // 🚫 An empty bundle fails closed rather than reaching BoringSSL with
-        // no leaf and surfacing as a confusing handshake error much later.
-        assert!(parse_certificate_chain("").is_err());
-    }
-
-    /// 🔐 A TLS-terminating site without any certificate source is refused,
-    /// while a DNS-01 site without an explicit `auto` keyword is accepted.
-    #[test]
-    fn validate_tls_certificate_sources_refuses_tls_listener_without_issuer() {
-        let no_issuer_dsl = pingclair_config::compile(
-            "{\n auto_https off\n}\napp.example.test {\n tls {\n default_sni app.example.test\n }\n respond \"x\"\n}\n",
-        )
-        .expect("compiles");
-        let error = validate_tls_certificate_sources(&no_issuer_dsl)
-            .expect_err("TLS listener with no certificate source must be refused");
-        assert!(
-            error.to_string().contains("no certificate source")
-                || error.to_string().contains("without a certificate source"),
-            "{error}"
-        );
-
+    fn validate_tls_certificate_sources_requires_manual_pair() {
         let no_issuer_json: pingclair_core::config::PingclairConfig =
             serde_json::from_value(serde_json::json!({
                 "servers": [{
@@ -888,72 +466,40 @@ mod tests {
             .expect("json parses");
         assert!(validate_tls_certificate_sources(&no_issuer_json).is_err());
 
-        // 🚫 `auto_https off` + `tls { dns ... }` must be refused even when
-        // adapted directly without `validate_config`.
-        let auto_off_dns = pingclair_config::adapt(
-            "{\n auto_https off\n}\napp.example.test {\n tls {\n dns cloudflare dummy\n }\n respond \"ok\"\n}\n",
-        )
-        .expect("adapts");
-        let auto_off_err = validate_tls_certificate_sources(&auto_off_dns)
-            .expect_err("`auto_https off` disables ACME acquisition");
-        assert!(
-            auto_off_err.to_string().contains("auto_https off"),
-            "{auto_off_err}"
-        );
-
-        // 🚫 Invalid public DNS names (`127.0.0.1`, `localhost`, `example.com..`,
-        // spaces) must not pass as valid `tls.auto` sources.
-        for bad in ["127.0.0.1", "localhost", "example.com..", "not a hostname"] {
-            let bad_json: pingclair_core::config::PingclairConfig =
-                serde_json::from_value(serde_json::json!({
-                    "servers": [{
-                        "name": bad,
-                        "listen": [":443"],
-                        "tls": { "auto": true }
-                    }]
-                }))
-                .expect("json parses");
-            assert!(
-                validate_tls_certificate_sources(&bad_json).is_err(),
-                "`{bad}` must be refused"
-            );
-        }
-
-        // 🎭 A valid primary name must not mask an invalid sibling subject.
-        let mixed_json: pingclair_core::config::PingclairConfig =
+        let auto_json: pingclair_core::config::PingclairConfig =
             serde_json::from_value(serde_json::json!({
                 "servers": [{
-                    "name": "example.com",
-                    "names": ["example.com", "localhost"],
+                    "name": "app.example.test",
                     "listen": [":443"],
                     "tls": { "auto": true }
                 }]
             }))
             .expect("json parses");
-        let mixed_err = validate_tls_certificate_sources(&mixed_json)
-            .expect_err("mixed valid + invalid subjects must be refused");
-        assert!(
-            mixed_err.to_string().contains("localhost"),
-            "refusal must name the invalid sibling: {mixed_err}"
-        );
+        let err = validate_tls_certificate_sources(&auto_json).unwrap_err();
+        assert!(err.to_string().contains("removed from Petitclair"), "{err}");
 
-        let dns_site = pingclair_config::compile(
-            "app.example.test {\n tls {\n dns cloudflare token\n }\n respond \"ok\"\n}\n",
-        )
-        .expect("compiles");
-        validate_tls_certificate_sources(&dns_site)
-            .expect("DNS-01 site enables automatic issuance and passes");
+        let internal_json: pingclair_core::config::PingclairConfig =
+            serde_json::from_value(serde_json::json!({
+                "servers": [{
+                    "name": "app.example.test",
+                    "listen": [":443"],
+                    "tls": { "internal": true }
+                }]
+            }))
+            .expect("json parses");
+        let err = validate_tls_certificate_sources(&internal_json).unwrap_err();
+        assert!(err.to_string().contains("removed from Petitclair"), "{err}");
+
+        let manual_json: pingclair_core::config::PingclairConfig =
+            serde_json::from_value(serde_json::json!({
+                "servers": [{
+                    "name": "app.example.test",
+                    "listen": [":443"],
+                    "tls": { "cert": "/etc/uhttpd.crt", "key": "/etc/uhttpd.key" }
+                }]
+            }))
+            .expect("json parses");
+        validate_tls_certificate_sources(&manual_json).expect("manual pair is accepted");
     }
 
-    /// 🎫 Generates one throwaway self-signed certificate in PEM form.
-    #[cfg(test)]
-    fn certificate_pem(common_name: &str) -> String {
-        let mut params =
-            rcgen::CertificateParams::new(vec![common_name.to_string()]).expect("parameters");
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, common_name);
-        let key = rcgen::KeyPair::generate().expect("key pair");
-        params.self_signed(&key).expect("certificate").pem()
-    }
 }

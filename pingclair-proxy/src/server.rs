@@ -8026,36 +8026,6 @@ impl ProxyHttp for PingclairProxy {
             }
         }
 
-        // Handle ACME Challenges (HTTP-01)
-        let request_header = session.req_header();
-        let path = request_header.uri.path();
-
-        // 🔐 Only the exact RFC 8555 §8.3 path shape is answered; a repeated
-        // prefix or a nested segment falls through to normal routing.
-        if let Some(token) = crate::acme_challenge::acme_challenge_token(path)
-            && let Some(manager) = &self.tls_manager
-        {
-            // Lookup token in challenge handler
-            let handler = manager.challenge_handler();
-            if let Some(key_auth) = handler.get_token(token) {
-                tracing::info!("🔐 Serving ACME challenge for token: {}", token);
-
-                let mut header = pingora_http::ResponseHeader::build(200, Some(2))?;
-                header.insert_header("Content-Type", "application/octet-stream")?;
-                header.insert_header("Content-Length", key_auth.len())?;
-                session
-                    .write_response_header(Box::new(header), false)
-                    .await?;
-                ctx.response_bytes += key_auth.len() as u64;
-                session
-                    .write_response_body(Some(Bytes::from(key_auth)), true)
-                    .await?;
-                return Ok(true);
-            } else {
-                tracing::warn!("⚠️ ACME challenge token not found: {}", token);
-            }
-        }
-
         // Match route in a scope to release borrow of session. The textual IP
         // lives in stack storage because routing only borrows it; policy keeps
         // the already-parsed address separately.

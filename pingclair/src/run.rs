@@ -25,7 +25,6 @@
 //! 🛑 Shutdown lives in `crate::shutdown` and the descriptor check in
 //! `crate::fd_budget`, because neither is only a startup concern.
 
-use crate::certs::eager_issuance_domains;
 use crate::listen::{bind_and_fold_listeners, can_bind_automatic_http_port};
 use crate::runtime_listeners::{
     RuntimeListeners, RuntimePublisherInputs, prepare_listener_policies,
@@ -237,18 +236,6 @@ pub(crate) fn run_server_with_adapter(
             );
         }
     }
-
-    // 🚀 Kick off the background certificate machinery: renewals plus eager
-    // issuance for every `tls auto` hostname. Domains already covered by
-    // internal or manual certificates are excluded — those paths are eager
-    // already, and ACME must never race a local authority.
-    let eager_domains = eager_issuance_domains(&config);
-    // 🚀 The background tasks need a Tokio reactor; the dedicated background
-    // runtime already exists for H3 and SIGHUP work.
-    let tls_manager_for_tasks = tls_manager.clone();
-    bg_handle.spawn(async move {
-        tls_manager_for_tasks.start_background_issuance(eager_domains);
-    });
 
     // 🧭 Which listen addresses require a PROXY header, resolved once. The
     // compiler has already rejected any address two servers disagree about, so

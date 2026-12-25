@@ -20,8 +20,6 @@ use clap::{Parser, Subcommand};
 pub(crate) mod config;
 pub(crate) mod dispatch;
 pub(crate) mod service;
-pub(crate) mod storage;
-pub(crate) mod trust;
 
 /// 🧾 Parses a `Field: value` CLI argument into a header pair, like Caddy's
 /// `--header-up "X-Foo: bar"`.
@@ -128,50 +126,6 @@ pub(crate) enum Commands {
         #[arg(short, long)]
         directory: String,
     },
-
-    /// Move the TLS/config store to a tarball and back, like `caddy storage`
-    ///
-    /// `pingclair storage export` / `pingclair storage import` are the same two
-    /// commands as the flat `storage-export` / `storage-import` spellings, which
-    /// are kept so existing scripts keep working.
-    Storage {
-        #[command(subcommand)]
-        command: StorageCommand,
-    },
-
-    /// Export the TLS/config store to a tarball, like `caddy storage export`
-    #[command(name = "storage-export")]
-    StorageExport {
-        /// Output tarball path (`-` for stdout)
-        #[arg(short, long)]
-        output: String,
-
-        /// Configuration file naming the store to export
-        ///
-        /// The configuration's `storage file_system <path>` decides where the
-        /// store is; without one this resolves `$PINGCLAIR_TLS_STORE` and then
-        /// the platform convention, which is what it always did.
-        #[arg(short, long)]
-        config: Option<String>,
-    },
-
-    /// Import a previously exported store tarball, like `caddy storage import`
-    #[command(name = "storage-import")]
-    StorageImport {
-        /// Input tarball path (`-` for stdin)
-        #[arg(short, long)]
-        input: String,
-
-        /// Configuration file naming the store to import into
-        #[arg(short, long)]
-        config: Option<String>,
-    },
-
-    /// Install the internal CA root certificate into the system trust store
-    Trust,
-
-    /// Remove the internal CA root certificate from the system trust store
-    Untrust,
 
     /// Start one or more simple hard-coded HTTP servers for development
     Respond {
@@ -366,32 +320,6 @@ pub(crate) enum Commands {
     Service {
         #[command(subcommand)]
         action: ServiceAction,
-    },
-}
-
-/// 🗄️ The two halves of `pingclair storage`, matching `caddy storage`.
-#[derive(Subcommand)]
-pub(crate) enum StorageCommand {
-    /// Export the configured store to a tarball, like `caddy storage export`
-    Export {
-        /// Output tarball path (`-` for stdout)
-        #[arg(short, long)]
-        output: String,
-
-        /// Configuration file naming the store to export
-        #[arg(short, long)]
-        config: Option<String>,
-    },
-
-    /// Import a tarball into the configured store, like `caddy storage import`
-    Import {
-        /// Input tarball path (`-` for stdin)
-        #[arg(short, long)]
-        input: String,
-
-        /// Configuration file naming the store to import into
-        #[arg(short, long)]
-        config: Option<String>,
     },
 }
 

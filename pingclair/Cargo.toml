@@ -47,7 +47,6 @@ rustls.workspace = true
 clap.workspace = true
 clap_complete = "4"
 clap_mangen = "0.3"
-tar = "0.4"
 async-trait.workspace = true
 
 tokio.workspace = true

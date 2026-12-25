@@ -11,7 +11,6 @@
 
 // MARK: - Modules
 
-mod acme_challenge;
 mod body_buffer;
 pub mod body_timeout;
 mod cache_age;

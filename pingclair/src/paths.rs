@@ -54,46 +54,6 @@ pub(crate) fn resolve_default_config(explicit: Option<&str>) -> DefaultConfig {
     DefaultConfig::Missing
 }
 
-/// 🔐 Resolves the store directory for a configuration that may name it.
-///
-/// 📌 The configuration wins over the environment, which wins over the
-/// convention, matching how the rest of the file treats a setting the operator
-/// wrote down: `storage file_system /srv/pingclair` in a Caddyfile is a more
-/// specific statement than a `PINGCLAIR_TLS_STORE` export.
-pub(crate) fn tls_store_dir_with(configured: Option<&str>) -> std::path::PathBuf {
-    if let Some(path) = configured.filter(|path| !path.is_empty()) {
-        return std::path::PathBuf::from(path);
-    }
-    tls_store_dir()
-}
-
-/// 🔐 Resolves the persistent TLS/config store directory.
-///
-/// The store directory holds certificates and other persistent state.
-pub(crate) fn tls_store_dir() -> std::path::PathBuf {
-    if let Ok(path) = std::env::var("PINGCLAIR_TLS_STORE") {
-        return std::path::PathBuf::from(path);
-    }
-    // 🧭 Caddy stores data under the user's data directory; a hard-coded
-    // `/var/lib/pingclair/certs` made an unprivileged first run impossible.
-    let data_home = std::env::var("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|_| {
-            std::env::var("HOME").map(|home| {
-                #[cfg(target_os = "macos")]
-                {
-                    std::path::PathBuf::from(home).join("Library/Application Support")
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    std::path::PathBuf::from(home).join(".local/share")
-                }
-            })
-        })
-        .unwrap_or_else(|_| std::path::PathBuf::from("/var/lib/pingclair"));
-    data_home.join("pingclair")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
