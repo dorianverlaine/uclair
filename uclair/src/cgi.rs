@@ -117,12 +117,15 @@ impl CgiConfig {
             {
                 return Some(ResolvedCgi {
                     kind: CgiKind::Executable(canon_fallback),
+                    docroot: canon_root,
                     script_name: entry.prefix.clone(),
                     path_info: path_info.to_string(),
                 });
             }
             return Some(ResolvedCgi {
                 kind: CgiKind::UcodeBridge(entry.script.clone()),
+                docroot: std::fs::canonicalize(&self.docroot)
+                    .unwrap_or_else(|_| self.docroot.clone()),
                 script_name: entry.prefix.clone(),
                 path_info: path_info.to_string(),
             });
@@ -158,6 +161,7 @@ impl CgiConfig {
 
         Some(ResolvedCgi {
             kind: CgiKind::Executable(canonical_file),
+            docroot: std::fs::canonicalize(&self.docroot).unwrap_or_else(|_| self.docroot.clone()),
             script_name: format!("{prefix}/{script_rel}"),
             path_info: path_info.to_string(),
         })
@@ -173,6 +177,7 @@ pub(crate) enum CgiKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedCgi {
     pub(crate) kind: CgiKind,
+    pub(crate) docroot: PathBuf,
     pub(crate) script_name: String,
     pub(crate) path_info: String,
 }
@@ -242,6 +247,7 @@ pub(crate) async fn execute(
     cmd.env("SERVER_PROTOCOL", format_http_version(req.version));
     cmd.env("REQUEST_METHOD", req.method.as_str());
     cmd.env("SCRIPT_NAME", &resolved.script_name);
+    cmd.env("DOCUMENT_ROOT", &resolved.docroot);
     let (CgiKind::Executable(path) | CgiKind::UcodeBridge(path)) = &resolved.kind;
     cmd.env("SCRIPT_FILENAME", path);
     if !resolved.path_info.is_empty() {
