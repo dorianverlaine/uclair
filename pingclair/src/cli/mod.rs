@@ -1,48 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Dorian Verlaine
 
-//! 🖥️ The command-line surface, and nothing that acts on it.
-//!
-//! Every flag, default, and help string the binary exposes lives here, which
-//! makes this the file to read to answer "what can this thing be asked to do".
-//! The answers — what each subcommand then goes and does — are in
-//! [`dispatch`], deliberately separated: a clap definition is a contract with
-//! the operator, and a contract is easier to review when it is not interleaved
-//! with its implementation.
-//!
-//! [`verify_cli`](tests::verify_cli) is the guard that matters here. clap
-//! validates most of a command tree only when it is built, so a duplicate short
-//! flag or a bad default is a runtime panic on first use rather than a compile
-//! error. `debug_assert` forces that check in a test instead.
+//! 🖥️ Command-line interface for uclair (OpenWrt `uhttpd` replacement).
 
 use clap::{Parser, Subcommand};
 
 pub(crate) mod config;
 pub(crate) mod dispatch;
 
-/// 🧾 Parses a `Field: value` CLI argument into a header pair, like Caddy's
-/// `--header-up "X-Foo: bar"`.
-pub(crate) fn parse_header_pair(raw: &str) -> Result<(String, String), String> {
-    let Some((name, value)) = raw.split_once(':') else {
-        return Err(format!(
-            "expected `Field: value`, got `{raw}` (the colon is required)"
-        ));
-    };
-    Ok((name.trim().to_string(), value.trim().to_string()))
-}
-
-/// Pingclair - Modern web server inspired by Caddy, powered by Pingora
 #[derive(Parser)]
 #[command(name = "pingclair")]
-#[command(author, version = env!("PINGCLAIR_VERSION"), about, long_about = None)]
+#[command(author, version = env!("PINGCLAIR_VERSION"), about = "Lightweight OpenWrt uhttpd replacement built on hyper and rustls")]
 pub(crate) struct Cli {
     /// Enable verbose logging
-    ///
-    /// 📌 `-v` is **not** `caddy -v`, which prints the version: here the version
-    /// is `-V` / `--version`, and `-v` is the verbose flag. The collision is
-    /// stated rather than resolved because `-v` for verbosity is the stronger
-    /// convention in this binary's own history, and quietly changing what the
-    /// flag does would turn a wrong guess into a silent one.
     #[arg(short, long, global = true)]
     pub(crate) verbose: bool,
 
@@ -52,150 +22,46 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Run the server with a configuration file
+    /// Run the server with a UCI (/etc/config/uhttpd) or JSON configuration file
     Run {
-        /// 🧾 Path to the configuration file (defaults to Pingclairfile or Caddyfile).
+        /// Path to the configuration file (default: /etc/config/uhttpd)
         path: Option<String>,
 
-        /// 🧾 Path to the configuration file, as an alternative to the positional path.
+        /// Path to the configuration file (alternative flag)
         #[arg(short = 'c', long, conflicts_with = "path")]
         config: Option<String>,
 
-        /// 🧾 Configuration format; overrides the filename extension.
+        /// Configuration format override (uci or json)
         #[arg(long, value_enum)]
         adapter: Option<config::ConfigAdapter>,
-
-        /// Watch the config file and reload automatically after changes
-        /// (local development only, like `caddy run --watch`)
-        #[arg(short, long)]
-        watch: bool,
     },
 
-    /// Start the server in the background, like `caddy start`
-    Start {
-        /// Config file to load
-        #[arg(short, long)]
+    /// Validate a UCI or JSON configuration file and its TLS certificates
+    Validate {
+        /// Path to the configuration file (default: /etc/config/uhttpd)
+        path: Option<String>,
+
+        #[arg(short = 'c', long, conflicts_with = "path")]
         config: Option<String>,
+
+        #[arg(long, value_enum)]
+        adapter: Option<config::ConfigAdapter>,
     },
 
-    /// Print this process's environment, one NAME=value per line
-    ///
-    /// 📌 Not `caddy environ`, which is a different question with a similar
-    /// name: Caddy prints the paths and build facts *it* computed — its data
-    /// directory, its autosave path, its version — while this prints the
-    /// environment it inherited from whatever launched it. The store this build
-    /// resolved, which is the closest thing here to Caddy's answer, is logged at
-    /// startup and is set by the global `storage file_system <path>` option or
-    /// `$PINGCLAIR_TLS_STORE`.
-    Environ,
-
-    /// Print build information, like `caddy build-info`
-    #[command(name = "build-info")]
-    BuildInfo,
-
-    /// Start one or more simple hard-coded HTTP servers for development
-    Respond {
-        /// HTTP status code to return
-        #[arg(short, long)]
-        status: Option<u16>,
-
-        /// Response header (`Field: value`), repeatable
-        #[arg(short = 'H', long = "header", value_parser = parse_header_pair)]
-        headers: Vec<(String, String)>,
-
-        /// Response body
-        #[arg(short, long)]
-        body: Option<String>,
-
-        /// Listener address (defaults to a random loopback port)
-        #[arg(short, long)]
-        listen: Option<String>,
-    },
-
-    /// Start a quick reverse proxy
-    #[command(name = "reverse-proxy")]
-    ReverseProxy {
-        /// Address to listen on
-        #[arg(long, default_value = "localhost")]
-        from: String,
-
-        /// Upstream address to proxy to (repeatable)
-        #[arg(long, required = true)]
-        to: Vec<String>,
-
-        /// Set a request header to send upstream (Field: value)
-        #[arg(long = "header-up", value_parser = parse_header_pair)]
-        headers_up: Vec<(String, String)>,
-
-        /// Set a response header to send downstream (Field: value)
-        #[arg(long = "header-down", value_parser = parse_header_pair)]
-        headers_down: Vec<(String, String)>,
-
-        /// Disable TLS verification with the upstream
-        #[arg(long)]
-        insecure: bool,
-
-        /// Use the internal CA instead of attempting public certificates
-        #[arg(long)]
-        internal_certs: bool,
-
-        /// Do not provision the automatic HTTP redirect listener
-        #[arg(long)]
-        disable_redirects: bool,
-
-        /// Set the upstream Host header to the upstream address, like Caddy
-        #[arg(short = 'c', long)]
-        change_host_header: bool,
-    },
-
-    /// Start a quick file server
+    /// Start a quick static file server
     #[command(name = "file-server")]
     FileServer {
-        /// Address to listen on
-        #[arg(long, default_value = ":80")]
-        listen: String,
-
         /// Root directory to serve
-        #[arg(long, default_value = ".")]
+        #[arg(short, long, default_value = "/www")]
         root: String,
 
-        /// Enable directory listings
+        /// Listen address (e.g. 0.0.0.0:8080)
+        #[arg(short, long, default_value = "127.0.0.1:8080")]
+        listen: String,
+
+        /// Enable directory browsing
         #[arg(short, long)]
         browse: bool,
-
-        /// Serve this domain over HTTPS (requires --listen to be a port)
-        #[arg(short, long)]
-        domain: Option<String>,
-
-        /// Enable the access log
-        #[arg(long)]
-        access_log: bool,
-
-        /// Disable response compression
-        #[arg(long)]
-        no_compress: bool,
-
-        /// Maximum files shown in a directory listing
-        #[arg(long)]
-        file_limit: Option<usize>,
-
-        /// Enable template rendering for `.html` files, like Caddy
-        #[arg(long)]
-        templates: bool,
-    },
-
-    /// Validate a configuration file
-    Validate {
-        /// 🧾 Path to the configuration file (defaults to Pingclairfile or Caddyfile).
-        path: Option<String>,
-
-        /// 🧾 Path to the configuration file, as an alternative to the positional path.
-        #[arg(short = 'c', long, conflicts_with = "path")]
-        config: Option<String>,
-
-        /// 🧾 Configuration format; overrides the filename extension.
-        #[arg(long, value_enum)]
-        adapter: Option<config::ConfigAdapter>,
     },
 
     /// Show version information

@@ -2,16 +2,9 @@
 resolver = "3"
 members = [
     "pingclair",
-    "pingclair-fastcgi",
     "pingclair-core",
-    "pingclair-proxy",
     "pingclair-static",
-    "pingclair-runtime",
     "pingclair-tls",
-]
-exclude = [
-    "vendor/pingora-core",
-    "vendor/pingora-proxy",
 ]
 
 [workspace.package]
@@ -24,48 +17,34 @@ homepage = "https://pingclair.com"
 rust-version = "1.100"
 
 [workspace.lints.rust]
-# 🛡️ The lint table exists so every crate can opt in through
-# `[lints] workspace = true`; both entries are enforced by `-D warnings` in
-# CI. `rust_2018_idioms` keeps the tree on modern path/lifetime spelling, and
-# `unsafe_op_in_unsafe_fn` keeps unsafe blocks explicit. Adding lints here is
-# a deliberate policy change, not a way to silence a warning in one crate.
 rust_2018_idioms = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.dependencies]
-# Pingora core
-pingora = "0.9"
-pingora-core = "0.9"
-pingora-proxy = "0.9"
-pingora-http = "0.9"
-pingora-load-balancing = "0.9"
-
-# Async runtime
-tokio = { version = "1", features = ["full"] }
-async-trait = "0.1"
+# Async runtime (narrowed for OpenWrt binary size)
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "fs", "sync", "time", "signal", "macros"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# TLS / certificates
+# TLS / certificates (ring only, no aws-lc-sys / BoringSSL / OpenSSL)
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rcgen = { version = "0.14", features = ["x509-parser"] }
 x509-parser = "0.18"
-# HTTP
+
+# HTTP (hyper 1.x + h2)
 http = "1"
 bytes = "1"
-h2 = "0.4"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
+http-body-util = "0.1"
 mime_guess = "2"
 ipnet = "2"
-libc = "0.2"
 
-# Logging and metrics
+# Logging
 tracing = "0.1"
-# 📌 `json` is here for the process logger's `format json`, which a global
-# `log` block can ask for: Caddy's own default logger writes JSON records, and
-# a file an operator asked for should be the format they asked for.
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 
 # Error handling
 thiserror = "2"
@@ -74,40 +53,8 @@ anyhow = "1"
 # CLI
 clap = { version = "4", features = ["derive"] }
 
-# Lock-free reads on hot paths
+# Lock-free reads
 arc-swap = "1"
-
-# 🚫 Two other forks were evaluated and removed on 2026-08-04, both for the
-# same reason — a plausible mechanism that never showed up in a measurement
-# where the proxy was provably the bottleneck:
-#
-#   - `pingora-http` (titled-header map plus `drop_case()`): no isolated
-#     A/B ever existed, and the c7i-flex run that shipped with it concluded
-#     the remaining proxy gap is "framework-level H1 handling, not
-#     header-case allocation". It also silently lowercased `Authorization`,
-#     `Cookie` and `User-Agent` on the upstream wire.
-#   - `pingora-core` (H1 `BodyReader` buffer reuse): cut cumulative
-#     allocations 86 % and moved nothing else. Three independent attempts
-#     agree — local profile CPU/request 51.6 vs 49.3 µs (noise), OrbStack
-#     A/B +0.9 % throughput with RSS ranges fully overlapping, and the
-#     published c7i-flex table still 55 % behind nginx on H1 proxy.
-#
-# ⚡ An optimization fork needs a number from a run
-# where the thing it patches is the saturated resource, or it does not go
-# in. A correctness backport needs a failing reproducer and a bounded patch.
-# 🛡️ Vendoring also removes `source`/`checksum` from the lockfile entry,
-# which makes the crate invisible to `cargo audit` — verified directly.
-[patch.crates-io]
-# 🔌 Pingora 0.9.1 plus the correctness backport of cloudflare/pingora#947.
-# The upstream PR remains unmerged; only its HTTP/1 state-machine fix is applied
-# to the published 0.9.1 source. Provenance and removal criteria live beside it.
-# `just audit` restores the registry coordinate in a temporary audit lockfile.
-pingora-proxy = { path = "vendor/pingora-proxy" }
-
-# 🔌 Pingora 0.9.1 plus two minimal Pingclair patches recorded beside it:
-# (1) HTTP/1 upgraded half-close reader preservation, and (2) `PeerOptions::disable_reuse`
-# so per-connection PROXY protocol preambles never cross-contaminate pooled H1/H2 sessions.
-pingora-core = { path = "vendor/pingora-core" }
 
 [profile.release]
 lto = "fat"
@@ -117,7 +64,5 @@ strip = true
 opt-level = "z"
 
 [profile.ci-test]
-# 🧪 CI's test profile inherits dev settings but disables incremental
-# compilation, which is wasted work on ephemeral runners with sccache.
 inherits = "dev"
 incremental = false

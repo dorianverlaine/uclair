@@ -7,20 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "A modern, high-performance web server built on Pingora"
-
-categories = [
-    "network-programming",
-    "web-programming::http-server",
-]
-
-keywords = [
-    "proxy",
-    "reverse-proxy",
-    "web-server",
-    "http",
-    "pingora",
-]
+description = "Lightweight OpenWrt uhttpd replacement built on hyper, rustls, and pingclair-static"
 
 [[bin]]
 name = "pingclair"
@@ -28,61 +15,25 @@ path = "src/main.rs"
 
 [dependencies]
 pingclair-core = { path = "../pingclair-core" }
-pingclair-proxy = { path = "../pingclair-proxy" }
-pingclair-runtime = { path = "../pingclair-runtime" }
 pingclair-static = { path = "../pingclair-static" }
 pingclair-tls = { path = "../pingclair-tls" }
 
-# Single TLS stack: rustls everywhere. BoringSSL, HTTP/3, and per-SNI mTLS
-# have been cut from Petitclair.
-pingora = { workspace = true, features = ["proxy", "rustls"] }
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+futures-core = "0.3"
+http.workspace = true
+bytes.workspace = true
 
-pingora-core = { workspace = true, features = ["connection_filter"] }
-pingora-proxy.workspace = true
 rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+tokio.workspace = true
 
 clap.workspace = true
-async-trait.workspace = true
-
-tokio.workspace = true
-# ⏱️ The buffer a request header is read into before Pingora parses it.
-bytes.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-# 🔁 Pingora logs through `log`; `log_bridge` forwards those records to
-# `tracing` and re-levels the routine ones.
-log = "0.4"
-tracing-log = "0.2"
 anyhow.workspace = true
 serde_json.workspace = true
-parking_lot = "0.12"
-# 🧭 Names the parsed PROXY-protocol and blocklist networks that startup
-# hands from `run_server` to the listener phase.
-ipnet.workspace = true
-
-
-[target.'cfg(unix)'.dependencies]
-# 📐 `getrlimit` for the startup descriptor-budget warning (issue #33).
-libc.workspace = true
-
-[dev-dependencies]
-# default-features = false: reqwest's default-tls (native-tls) pulls in
-# openssl-sys on Linux, whose OpenSSL symbols collide with Pingora's statically
-# linked BoringSSL at link time (undefined SSL_CTX_ctrl etc. in CI). rustls is
-# pure Rust and has no C symbols, so it coexists with BoringSSL.
-#
-# `http2` is bundled into reqwest's own `default` feature set (unlike 0.11,
-# where HTTP/2 came for free with hyper 0.14), so turning `default-features`
-# off drops it too unless named here — the test suite drives h2/h2c requests
-# through `http2_prior_knowledge()`, which does not compile without it.
-reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls", "http2"] }
-tokio = { workspace = true, features = ["full"] }
-tempfile = "3.8"
-uuid = { version = "1.0", features = ["v4"] }
-flate2 = "1.0"
-h2.workspace = true
-rcgen.workspace = true
-http.workspace = true
 
 [lints]
 workspace = true
