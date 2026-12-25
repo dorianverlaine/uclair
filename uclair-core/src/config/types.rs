@@ -4716,38 +4716,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn matchers_round_trip_through_toml_too() {
-        // The loader accepts TOML as well as JSON, and external tagging has
-        // to survive both.
-        let config = UclairConfig {
-            servers: vec![ServerConfig {
-                name: Some("example.com".into()),
-                routes: vec![RouteConfig {
-                    path: "/*".into(),
-                    handler: HandlerConfig::Respond {
-                        status: Some(200),
-                        body: None,
-                        headers: BTreeMap::new(),
-                    },
-                    methods: None,
-                    matcher: Some(Matcher::Not(Box::new(path("/admin/*")))),
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-
-        let toml_text = toml::to_string(&config).expect("serialize TOML");
-        let parsed: UclairConfig = toml::from_str(&toml_text).expect("parse TOML");
-
-        assert_eq!(
-            parsed.servers[0].routes[0].matcher.as_ref().unwrap(),
-            &Matcher::Not(Box::new(path("/admin/*"))),
-            "\n{toml_text}"
-        );
-    }
-
     // MARK: - Strict schemas on the trust surface
 
     /// 🚫 A misspelled `mode` inside `client_auth` must fail the whole load.

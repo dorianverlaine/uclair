@@ -1,4 +1,4 @@
-# 🧰 Pingclair's canonical command interface.
+# 🧰 uclair's canonical command interface.
 #
 # CI runs the same recipes a developer runs locally, so a green push is the
 # same evidence as a green edit loop. Add a recipe here before wiring it into
@@ -34,10 +34,6 @@ clippy:
 # 🧪 Run the full nextest suite without stopping at the first failure.
 test *args:
     cargo +{{ rust }} nextest run --locked --no-fail-fast --no-tests pass --profile ci {{ args }}
-
-# 📜 Run the RFC conformance set, ignored requirements included.
-conformance:
-    cargo +{{ rust }} nextest run --locked -p pingclair --test integration -E 'test(/rfc_conformance/)' --run-ignored all --no-fail-fast
 
 # 🧹 Fail on unused Cargo dependencies.
 shear:

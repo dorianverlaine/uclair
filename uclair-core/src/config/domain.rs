@@ -343,38 +343,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_unicode_domains_and_wildcards_to_lowercase_a_labels() {
+    fn normalizes_ascii_domains_alabels_and_wildcards_to_lowercase() {
         assert_eq!(
-            normalize_domain_host("例子.测试").unwrap(),
-            "xn--fsqu00a.xn--0zwm56d"
+            normalize_domain_host("Example.COM.").unwrap(),
+            "example.com"
         );
         assert_eq!(
-            normalize_domain_host("例え.テスト").unwrap(),
-            "xn--r8jz45g.xn--zckzah"
-        );
-        assert_eq!(
-            normalize_domain_host("실례.테스트").unwrap(),
-            "xn--9n2bp8q.xn--9t4b11yi5a"
-        );
-        assert_eq!(
-            normalize_domain_host("例子.测试.").unwrap(),
-            "xn--fsqu00a.xn--0zwm56d"
-        );
-        assert_eq!(
-            normalize_domain_host("例子。测试。").unwrap(),
-            "xn--fsqu00a.xn--0zwm56d"
-        );
-        assert_eq!(
-            normalize_domain_pattern("*.例子.测试").unwrap(),
-            "*.xn--fsqu00a.xn--0zwm56d"
+            normalize_domain_pattern("*.Router.LAN.").unwrap(),
+            "*.router.lan"
         );
         assert_eq!(
             normalize_domain_host("XN--FSQU00A.xn--0zwm56d").unwrap(),
             "xn--fsqu00a.xn--0zwm56d"
         );
         assert_eq!(
-            normalize_domain_host("_acme-challenge.例子.测试").unwrap(),
-            "_acme-challenge.xn--fsqu00a.xn--0zwm56d"
+            normalize_domain_host("_acme-challenge.example.test").unwrap(),
+            "_acme-challenge.example.test"
         );
         assert_eq!(normalize_site_name("_").unwrap(), "_");
         assert_eq!(normalize_site_name("*").unwrap(), "*");
@@ -384,19 +368,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_idna_labels_and_invalid_hostnames() {
+    fn rejects_non_ascii_and_invalid_hostnames() {
         for invalid in [
             "",
             ".",
             "..",
             "not a hostname",
             "example.com..",
-            "例子..测试",
-            "例子.测试..",
-            "例子。测试。。",
-            ".例子.测试",
-            "-例子.测试",
-            "例子-.测试",
+            "例子.测试",
             "-bad.test",
             "bad-.test",
             "xn--",
@@ -406,8 +385,8 @@ mod tests {
             "[::1]",
             "*",
             "*.",
-            "foo.*.例子.测试",
-            "*.*.例子.测试",
+            "foo.*.example.test",
+            "*.*.example.test",
         ] {
             assert!(
                 normalize_domain_host(invalid).is_err(),
@@ -415,8 +394,13 @@ mod tests {
             );
         }
 
-        for invalid_pattern in ["*", "*.", "a.*.例子.测试", "*.*.例子.测试", "*.127.0.0.1"]
-        {
+        for invalid_pattern in [
+            "*",
+            "*.",
+            "a.*.example.test",
+            "*.*.example.test",
+            "*.127.0.0.1",
+        ] {
             assert!(
                 normalize_domain_pattern(invalid_pattern).is_err(),
                 "`{invalid_pattern}` must be rejected as a domain pattern"
@@ -426,29 +410,31 @@ mod tests {
 
     #[test]
     fn strict_host_rejects_underscores() {
-        assert!(normalize_strict_domain_host("under_score.例子.测试").is_err());
+        assert!(normalize_strict_domain_host("under_score.example.test").is_err());
         assert_eq!(
-            normalize_strict_domain_host("后端.例子.测试").unwrap(),
-            "xn--fqrs81g.xn--fsqu00a.xn--0zwm56d"
+            normalize_strict_domain_host("Backend.Example.TEST").unwrap(),
+            "backend.example.test"
         );
     }
 
     #[test]
-    fn local_https_host_normalizes_fullwidth_and_unicode_domains() {
+    fn local_https_host_recognizes_local_tlds_and_loopback() {
         for local in [
             "localhost",
-            "Ｌｏｃａｌｈｏｓｔ",
+            "LOCALHOST.",
             "app.localhost",
-            "例子.ｌｏｃａｌｈｏｓｔ",
-            "例子.ｌｏｃａｌ",
-            "*.例子.ｌｏｃａｌ",
-            "测试.ｉｎｔｅｒｎａｌ",
+            "router.local",
+            "*.router.local",
+            "test.internal",
             "127.0.0.1",
             "[::1]",
         ] {
-            assert!(is_local_https_host(local), "{local} should use internal CA");
+            assert!(
+                is_local_https_host(local),
+                "{local} should be recognized as local"
+            );
         }
-        for public in ["例子.测试", "app.example.com", "*.例子.测试"] {
+        for public in ["app.example.com", "*.example.test"] {
             assert!(!is_local_https_host(public), "{public} should not be local");
         }
     }
@@ -456,8 +442,8 @@ mod tests {
     #[test]
     fn host_or_hostport_and_origins_normalize_and_fail_closed() {
         assert_eq!(
-            normalize_host_or_hostport("后端.例子.测试:8443").unwrap(),
-            "xn--fqrs81g.xn--fsqu00a.xn--0zwm56d:8443"
+            normalize_host_or_hostport("Backend.Example.TEST:8443").unwrap(),
+            "backend.example.test:8443"
         );
         assert_eq!(
             normalize_host_or_hostport("[::1]:8443").unwrap(),
@@ -465,27 +451,26 @@ mod tests {
         );
         assert!(normalize_host_or_hostport(":8080").is_err());
         assert!(normalize_host_or_hostport("xn--!").is_err());
-        assert!(normalize_host_or_hostport("例子.测试:99999").is_err());
+        assert!(normalize_host_or_hostport("example.test:99999").is_err());
 
         assert_eq!(normalize_cors_origin("*").unwrap(), "*");
         assert_eq!(normalize_cors_origin("null").unwrap(), "null");
         assert_eq!(normalize_cors_origin("NULL").unwrap(), "null");
         assert_eq!(
-            normalize_cors_origin("HTTPS://例子.测试:8443").unwrap(),
-            "https://xn--fsqu00a.xn--0zwm56d:8443"
+            normalize_cors_origin("HTTPS://Example.TEST:8443").unwrap(),
+            "https://example.test:8443"
         );
         assert_eq!(
-            normalize_cors_origin("https://例子.测试:443").unwrap(),
-            "https://xn--fsqu00a.xn--0zwm56d"
+            normalize_cors_origin("https://Example.TEST:443").unwrap(),
+            "https://example.test"
         );
         assert_eq!(
-            normalize_cors_origin("http://例子.测试:80").unwrap(),
-            "http://xn--fsqu00a.xn--0zwm56d"
+            normalize_cors_origin("http://Example.TEST:80").unwrap(),
+            "http://example.test"
         );
-        assert!(normalize_cors_origin("例子.测试").is_err());
         assert!(normalize_cors_origin("app.example.com").is_err());
         assert!(normalize_cors_origin("https://xn--!").is_err());
-        assert!(normalize_cors_origin("https://例子.测试/path").is_err());
-        assert!(normalize_cors_origin("ftp://例子.测试").is_err());
+        assert!(normalize_cors_origin("https://example.test/path").is_err());
+        assert!(normalize_cors_origin("ftp://example.test").is_err());
     }
 }

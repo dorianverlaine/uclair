@@ -175,18 +175,19 @@ impl TlsManager {
 
     /// Checks that a PEM pair is well formed, supported, and matches.
     fn validate_pem_pair_impl(cert_pem: &str, key_pem: &str) -> Result<(), String> {
-        let mut reader = std::io::Cursor::new(cert_pem.as_bytes());
-        let certs: Vec<_> = rustls_pemfile::certs(&mut reader)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("certificate PEM is malformed: {error}"))?;
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("certificate PEM is malformed: {error}"))?;
         if certs.is_empty() {
             return Err("certificate PEM contains no certificate".to_string());
         }
 
-        let mut reader = std::io::Cursor::new(key_pem.as_bytes());
-        let key = rustls_pemfile::private_key(&mut reader)
-            .map_err(|error| format!("private key PEM is malformed: {error}"))?
-            .ok_or_else(|| "private key PEM contains no key".to_string())?;
+        let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+            .map_err(|error| format!("private key PEM is invalid: {error}"))?;
 
         let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
             .map_err(|_| "private key type is not supported".to_string())?;
@@ -205,21 +206,19 @@ impl TlsManager {
 
 /// Converts a PEM certificate chain and private key into a rustls `CertifiedKey`.
 fn convert_to_rustls(cert_pem: &str, key_pem: &str) -> Result<rustls::sign::CertifiedKey, String> {
-    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
-    let mut reader = std::io::Cursor::new(cert_pem);
-    let certs: Vec<CertificateDer<'_>> = rustls_pemfile::certs(&mut reader)
-        .filter_map(|r| r.ok())
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .filter_map(|result| result.ok())
         .collect();
 
     if certs.is_empty() {
         return Err("No certificates found".to_string());
     }
 
-    let mut reader = std::io::Cursor::new(key_pem);
-    let key = rustls_pemfile::private_key(&mut reader)
-        .map_err(|e| e.to_string())?
-        .ok_or("No private key found")?;
+    let key =
+        PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(|error| error.to_string())?;
 
     let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
         .map_err(|_| "Unsupported key type".to_string())?;

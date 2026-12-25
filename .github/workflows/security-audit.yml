@@ -24,16 +24,16 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Cache cargo-audit and the advisory database
+      - name: Cache the advisory database
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
-          path: |
-            ~/.cargo/bin/cargo-audit
-            ~/.cargo/advisory-db
-          key: cargo-audit-${{ runner.os }}
+          path: ~/.cargo/advisory-db
+          key: cargo-audit-advisory-db-${{ runner.os }}
 
       - name: Install cargo-audit
-        run: command -v cargo-audit || cargo install cargo-audit --locked --version 0.22.2
+        uses: taiki-e/install-action@5b4d68e2e660441203ab128a23676f1e4faf1532 # v2.86.3
+        with:
+          tool: cargo-audit@0.22.2
 
       - name: Audit dependencies
         run: python3 scripts/audit-dependencies.py

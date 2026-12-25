@@ -254,11 +254,9 @@ mod tests {
             "app.example.com",
             "*.example.com",
             "xn--bcher-kva.example",
+            "xn--fsqu00a.xn--0zwm56d",
+            "*.xn--fsqu00a.xn--0zwm56d",
             "a-1.sub.example.test",
-            "例子.测试",
-            "*.例子.测试",
-            "例え.テスト",
-            "실례.테스트",
         ] {
             assert!(
                 is_valid_public_issuance_name(valid),
@@ -290,9 +288,7 @@ mod tests {
             "-bad.example.com",
             "bad-.example.com",
             "under_score.example.com",
-            "例子..测试",
-            "例子.测试.",
-            "-例子.测试",
+            "例子.测试",
             "xn--!",
         ] {
             assert!(

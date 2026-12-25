@@ -40,7 +40,7 @@ jobs:
           workflows=false
           docs=false
           for f in "${files[@]}"; do
-            [[ $f == Cargo.toml || $f == Cargo.lock || $f == justfile || $f == vendor/* || $f == pingclair*/** ]] && rust=true
+            [[ $f == Cargo.toml || $f == Cargo.lock || $f == deny.toml || $f == justfile || $f == scripts/* || $f == uclair*/** ]] && rust=true
             [[ $f == .github/* ]] && workflows=true
             [[ $f == README* || $f == CHANGELOG.md || $f == CONTRIBUTING.md || $f == docs/* || $f == examples/* ]] && docs=true
           done

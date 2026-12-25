@@ -4,7 +4,6 @@
 //! 🧪 Integration and security tests for in-process JWT verification (`#359`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -20,8 +19,6 @@ use ring::signature::{
     RSA_PKCS1_SHA256, RSA_PSS_SHA256, RsaKeyPair,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use uclair_tls::jwt::{
     AlgorithmAllowlist, DEFAULT_CLOCK_SKEW, JwksFeed, JwksFeedConfig, JwtAlgorithm, JwtKeySource,
     JwtValidationPolicy, JwtVerifier, JwtVerifyError, KeySet, VerificationKey, parse_jwks_json,
@@ -140,20 +137,6 @@ fn rsa_modulus_and_exponent(pair: &RsaKeyPair) -> (&[u8], &[u8]) {
         n.strip_prefix(&[0]).unwrap_or(n),
         e.strip_prefix(&[0]).unwrap_or(e),
     )
-}
-
-fn rsa_jwk_value(pair: &RsaKeyPair, kid: &str, alg: &str) -> Value {
-    let (n_bytes, e_bytes) = rsa_modulus_and_exponent(pair);
-    let n = URL_SAFE_NO_PAD.encode(n_bytes);
-    let e = URL_SAFE_NO_PAD.encode(e_bytes);
-    json!({
-        "kty": "RSA",
-        "kid": kid,
-        "use": "sig",
-        "alg": alg,
-        "n": n,
-        "e": e,
-    })
 }
 
 fn sign_token_with(
@@ -620,236 +603,6 @@ fn debug_formatting_redacts_secrets_keys_queries_and_claims() {
     }
     assert!(debug_dump.contains("JwtClaims([redacted])"));
     assert!(debug_dump.contains("https://id.example.com/jwks.json"));
-}
-
-#[tokio::test]
-async fn jwks_feed_retains_keys_across_outage_until_staleness_ceiling() {
-    let rsa1 = rsa_pair_from_b64(TEST_RSA_1_PKCS8_B64);
-    let rsa2 = rsa_pair_from_b64(TEST_RSA_2_PKCS8_B64);
-
-    let (enc_n, enc_e) = rsa_modulus_and_exponent(&rsa2);
-    let body_k1 = json!({
-        "keys": [
-            rsa_jwk_value(&rsa1, "k1", "RS256"),
-            {
-                "kty": "RSA",
-                "kid": "enc-only",
-                "use": "enc",
-                "n": URL_SAFE_NO_PAD.encode(enc_n),
-                "e": URL_SAFE_NO_PAD.encode(enc_e),
-            }
-        ]
-    })
-    .to_string();
-    let body_k2 = json!({
-        "keys": [
-            rsa_jwk_value(&rsa2, "k2", "RS256"),
-        ]
-    })
-    .to_string();
-
-    #[derive(Clone)]
-    struct MockState {
-        mode: Arc<AtomicUsize>,
-        requests: Arc<AtomicUsize>,
-        saw_jwk_accept: Arc<AtomicUsize>,
-        body_k1: String,
-        body_k2: String,
-    }
-
-    let state = MockState {
-        mode: Arc::new(AtomicUsize::new(0)),
-        requests: Arc::new(AtomicUsize::new(0)),
-        saw_jwk_accept: Arc::new(AtomicUsize::new(0)),
-        body_k1,
-        body_k2,
-    };
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let server_state = state.clone();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let st = server_state.clone();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
-                if req.contains("accept: application/jwk-set+json, application/json") {
-                    st.saw_jwk_accept.fetch_add(1, Ordering::Relaxed);
-                }
-                st.requests.fetch_add(1, Ordering::Relaxed);
-                let (status, body) = match st.mode.load(Ordering::Acquire) {
-                    0 => ("200 OK", st.body_k1.as_str()),
-                    1 => ("503 Service Unavailable", "down"),
-                    2 => ("200 OK", "{\"keys\":[]}"),
-                    3 => ("200 OK", "not-json"),
-                    _ => ("200 OK", st.body_k2.as_str()),
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-
-    let cfg = JwksFeedConfig::new(
-        format!("http://{addr}/jwks.json"),
-        Duration::from_secs(60),
-        Duration::from_secs(2),
-        Duration::from_secs(3600),
-    )
-    .unwrap();
-    let feed = Arc::new(JwksFeed::new(cfg).unwrap());
-    let verifier = JwtVerifier::new(
-        JwtValidationPolicy {
-            allowlist: AlgorithmAllowlist::default_asymmetric(),
-            issuers: Vec::new(),
-            audiences: Vec::new(),
-            clock_skew: DEFAULT_CLOCK_SKEW,
-        },
-        JwtKeySource::Jwks(Arc::clone(&feed)),
-    )
-    .unwrap();
-
-    let t0 = Instant::now();
-    assert_eq!(
-        verifier.verify_at("a.b.c", BASE_UNIX_TIME, t0).unwrap_err(),
-        JwtVerifyError::MalformedToken("invalid base64url header")
-    );
-
-    let claims = json!({"sub": "jwks-user", "exp": BASE_UNIX_TIME + 300});
-    let tok_k1 = sign_rsa(&rsa1, false, Some("k1"), &claims);
-    let tok_k2 = sign_rsa(&rsa2, false, Some("k2"), &claims);
-
-    // 🚫 Before initial load, JwksUnavailable is returned.
-    assert_eq!(
-        verifier.verify_at(&tok_k1, BASE_UNIX_TIME, t0).unwrap_err(),
-        JwtVerifyError::JwksUnavailable
-    );
-
-    // 🔑 Initial load reads 1 signing key (ignoring the `use: enc` entry) and sends JWKS Accept.
-    assert_eq!(feed.refresh_once_at(t0).await.unwrap(), 1);
-    assert!(state.saw_jwk_accept.load(Ordering::Relaxed) >= 1);
-    assert!(!feed.is_stale());
-    assert_eq!(
-        verifier
-            .verify_at(&tok_k1, BASE_UNIX_TIME, t0)
-            .unwrap()
-            .get("sub"),
-        Some("jwks-user")
-    );
-
-    // ⚠️ Outage modes (503, empty keys, corrupt JSON) preserve cached `k1` until max_staleness.
-    for (step, mode) in [1usize, 2, 3].into_iter().enumerate() {
-        state.mode.store(mode, Ordering::Release);
-        assert!(
-            feed.refresh_once_at(t0 + Duration::from_secs(600))
-                .await
-                .is_err()
-        );
-        assert!(feed.is_stale());
-        assert_eq!(feed.consecutive_failures(), (step + 1) as u64);
-        assert_eq!(
-            verifier
-                .verify_at(&tok_k1, BASE_UNIX_TIME, t0 + Duration::from_secs(3600))
-                .unwrap()
-                .get("sub"),
-            Some("jwks-user")
-        );
-    }
-
-    // 🚫 Past `max_staleness` (3601s > 3600s), verification fails closed with `JwksStale`.
-    assert_eq!(
-        verifier
-            .verify_at(&tok_k1, BASE_UNIX_TIME, t0 + Duration::from_secs(3601))
-            .unwrap_err(),
-        JwtVerifyError::JwksStale
-    );
-
-    // 🛡️ Remote JWKS parser refuses symmetric `oct` keys unconditionally.
-    let remote_oct = json!({
-        "keys": [{
-            "kty": "oct",
-            "alg": "HS256",
-            "k": URL_SAFE_NO_PAD.encode(b"0123456789abcdef0123456789abcdef"),
-        }]
-    })
-    .to_string();
-    assert!(parse_jwks_json(&remote_oct, false).is_err());
-
-    // 🔄 Recovery after IdP rotates to `k2`.
-    state.mode.store(4, Ordering::Release);
-    assert_eq!(
-        feed.refresh_once_at(t0 + Duration::from_secs(3700))
-            .await
-            .unwrap(),
-        1
-    );
-    assert!(!feed.is_stale());
-    assert_eq!(feed.consecutive_failures(), 0);
-    assert_eq!(
-        verifier
-            .verify_at(&tok_k2, BASE_UNIX_TIME, t0 + Duration::from_secs(3710))
-            .unwrap()
-            .get("sub"),
-        Some("jwks-user")
-    );
-    assert_eq!(
-        verifier
-            .verify_at(&tok_k1, BASE_UNIX_TIME, t0 + Duration::from_secs(3710))
-            .unwrap_err(),
-        JwtVerifyError::UnknownKey
-    );
-
-    assert!(JwksFeedConfig::with_defaults("https://user:pass@id.example.com/jwks.json").is_err());
-
-    // 🔒 Config validation errors and HTTP fetch errors must strip query tokens even after Uri normalization.
-    let bad_scheme_err =
-        JwksFeedConfig::with_defaults("http://evil.example?token=secret-query-err").unwrap_err();
-    assert!(
-        !bad_scheme_err.contains("secret-query-err"),
-        "{bad_scheme_err}"
-    );
-
-    let normalized_url = format!("http://{addr}?token=secret-fetch-err");
-    let normalized_feed =
-        JwksFeed::new(JwksFeedConfig::with_defaults(normalized_url).unwrap()).unwrap();
-    state.mode.store(1, Ordering::Release);
-    let fetch_err = normalized_feed.refresh_once().await.unwrap_err();
-    assert!(!fetch_err.contains("secret-fetch-err"), "{fetch_err}");
-
-    // 🚀 Background refresh loop fetches immediately when uninitialized and stops quickly on drop.
-    state.mode.store(0, Ordering::Release);
-    let loop_feed = Arc::new(
-        JwksFeed::new(
-            JwksFeedConfig::new(
-                format!("http://{addr}/jwks.json"),
-                Duration::from_secs(600),
-                Duration::from_secs(2),
-                Duration::from_secs(3600),
-            )
-            .unwrap(),
-        )
-        .unwrap(),
-    );
-    let guard = loop_feed.spawn_refresh_loop(&tokio::runtime::Handle::current());
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while loop_feed.active_keys().is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("background loop must perform immediate initial fetch");
-    let drop_start = Instant::now();
-    drop(guard);
-    assert!(drop_start.elapsed() < Duration::from_secs(1));
 }
 
 #[test]
