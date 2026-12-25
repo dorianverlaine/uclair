@@ -15,7 +15,6 @@ jobs:
       rust: ${{ steps.detect.outputs.rust }}
       workflows: ${{ steps.detect.outputs.workflows }}
       docs: ${{ steps.detect.outputs.docs }}
-      docker: ${{ steps.detect.outputs.docker }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,12 +39,10 @@ jobs:
           rust=false
           workflows=false
           docs=false
-          docker=false
           for f in "${files[@]}"; do
             [[ $f == Cargo.toml || $f == Cargo.lock || $f == justfile || $f == vendor/* || $f == pingclair*/** ]] && rust=true
             [[ $f == .github/* ]] && workflows=true
             [[ $f == README* || $f == CHANGELOG.md || $f == CONTRIBUTING.md || $f == docs/* || $f == examples/* ]] && docs=true
-            [[ $f == deployment/* ]] && docker=true
           done
 
           {
@@ -146,55 +143,6 @@ jobs:
           # the runner's user and git refuses to read it as root anyway.
           worktree: /workspace/pingclair
 
-  bench_smoke:
-    name: Benchmark smoke
-    runs-on: ubuntu-24.04
-    needs: changed
-    if: ${{ needs.changed.outputs.rust == 'true' || needs.changed.outputs.workflows == 'true' }}
-    timeout-minutes: 30
-    container:
-      image: ghcr.io/dorianverlaine/pingclair-builder:v1
-    defaults:
-      run:
-        shell: bash
-        working-directory: /workspace/pingclair
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Place the checkout at the image's workspace path
-        run: |
-          set -euo pipefail
-          cp -a --no-preserve=ownership "${GITHUB_WORKSPACE}/." /workspace/pingclair/
-
-      - uses: ./.github/actions/setup-ci
-
-      - name: Make sure the pinned toolchain has rustfmt and clippy
-        run: |
-          set -euo pipefail
-          toolchain="$(just --evaluate rust)"
-          rustup toolchain install --profile minimal --no-self-update -c rustfmt -c clippy "$toolchain"
-          rustup component add rustfmt clippy --toolchain "$toolchain"
-
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-unknown-linux-gnu
-          profile: bench
-          cache-scope: rust-ci-bench
-          cargo-home: /usr/local/cargo
-          r2-endpoint: ${{ vars.R2_CACHE_ENDPOINT }}
-          r2-bucket: ${{ vars.R2_CACHE_BUCKET }}
-          r2-access-key-id: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
-
-      - name: Run benchmark smoke
-        run: just bench-smoke
-
-      - uses: ./.github/actions/check-clean-worktree
-        with:
-          worktree: /workspace/pingclair
-
   tests:
     name: Tests
     runs-on: ubuntu-24.04
@@ -244,8 +192,7 @@ jobs:
 
       - name: Run tests
         # 🎯 Naming both `--cargo-profile ci-test` and the host target aligns
-        # this job's cache keys with `rust-ci-full-nextest-platform.yml`
-        # (`…/x86_64-unknown-linux-gnu/ci-test`), eliminating duplicate builds.
+        # this job uses the same profile and target as the CI archives.
         run: scripts/run-ci-tests.sh --cargo-profile ci-test --target x86_64-unknown-linux-gnu
 
       - uses: ./.github/actions/check-clean-worktree
@@ -254,7 +201,7 @@ jobs:
 
   results:
     name: CI results (required)
-    needs: [changed, lint, bench_smoke, tests]
+    needs: [changed, lint, tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -262,13 +209,11 @@ jobs:
         shell: bash
         run: |
           echo "lint: ${{ needs.lint.result }}"
-          echo "bench_smoke: ${{ needs.bench_smoke.result }}"
           echo "tests: ${{ needs.tests.result }}"
           if [[ "${{ needs.changed.outputs.rust }}" != 'true' && "${{ needs.changed.outputs.workflows }}" != 'true' ]]; then
             echo "No relevant changes -> CI not required."
             exit 0
           fi
           [[ '${{ needs.lint.result }}' == 'success' ]] || { echo 'lint failed'; exit 1; }
-          [[ '${{ needs.bench_smoke.result }}' == 'success' ]] || { echo 'bench_smoke failed'; exit 1; }
           [[ '${{ needs.tests.result }}' == 'success' ]] || { echo 'tests failed'; exit 1; }
           echo "All fast CI dependencies succeeded."

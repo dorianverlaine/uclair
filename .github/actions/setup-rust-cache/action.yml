@@ -126,8 +126,8 @@ runs:
         # never persisted.
         #
         # 🧱 `CMAKE_*_COMPILER_LAUNCHER=sccache` is enabled on the Actions cache
-        # backend only: it caches BoringSSL's ~300 C/C++ objects across PRs and
-        # `h3.yml`, while keeping R2 `sccache/v1/shared` pure Rust so BoringSSL's
+        # backend only: it caches BoringSSL's ~300 C/C++ objects across PRs
+        # while keeping R2 `sccache/v1/shared` pure Rust so BoringSSL's
         # PEM parser constants (`BEGIN PRIVATE KEY`, `BEGIN RSA PRIVATE KEY`)
         # never trip `just cache-audit --policy shared`.
         {

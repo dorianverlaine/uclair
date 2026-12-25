@@ -67,9 +67,7 @@ instructions are inherited from upstream Pingclair.
 - [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CLAUDE.md](CLAUDE.md) — inherited development and contribution guidance.
 - [Upstream Pingclair](https://github.com/dorianverlaine/pingclair) and its [documentation](https://pingclair.com) — upstream project resources; they describe upstream Pingclair, not this fork.
 
-Inherited material in `CHANGELOG.md`, `docs/guardrails/`, `benchmarks/`, `site/`,
-and the upstream release and CI configuration also describes upstream Pingclair
-until it is revised or removed by the cut.
+Inherited material in `CHANGELOG.md` and `docs/guardrails/` also describes upstream Pingclair until it is revised or removed by the cut. The first cut deleted the upstream `site/`, `benchmarks/`, release, Docker and HTTP/3 workflows.
 
 ## 🤝 Contributing
 

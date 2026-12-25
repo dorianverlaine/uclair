@@ -235,16 +235,6 @@ def main() -> int:
         )
         if errors:
             failures[str(manifest.relative_to(ROOT))] = errors
-    unit = SERVICE_UNIT_PATH.read_text(encoding="utf-8")
-    unit_problems = unit_errors(unit)
-    if unit_problems:
-        failures[str(SERVICE_UNIT_PATH.relative_to(ROOT))] = unit_problems
-    parity_problems = unit_parity_errors(
-        unit,
-        INSTALLER_PATH.read_text(encoding="utf-8"),
-    )
-    if parity_problems:
-        failures[str(INSTALLER_PATH.relative_to(ROOT))] = parity_problems
     if not failures:
         print("✅ repository invariants hold")
         return 0

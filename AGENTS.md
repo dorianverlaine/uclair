@@ -37,8 +37,7 @@ duplicate long Cargo command lines in prose when a `just` recipe owns the
 behavior.
 
 The canonical gate is `just ci`, which runs formatting, Clippy, cargo-shear,
-repository lint, documentation lint, the full nextest suite, and a benchmark
-smoke run. Focused recipes:
+repository lint, documentation lint, and the full nextest suite. Focused recipes:
 
 ```text
 just fmt              # format Rust sources in place
@@ -47,12 +46,10 @@ just clippy           # workspace clippy, -D warnings
 just test -p <crate>  # nextest for one crate (accepts nextest args)
 just lint             # fmt-check + clippy + shear + repo-lint + docs-lint
 just check            # lint + test
-just ci               # check + bench-smoke; the exact CI gate
+just ci               # check; the exact CI gate
 just shear            # unused-dependency check
 just repo-lint        # mechanical repository invariants
 just docs-lint        # codespell + markdownlint
-just bench / bench-smoke
-just h3               # the curl and Go HTTP/3 client matrices
 just disk / cache-report
 just install          # install the pinned local tooling
 ```
@@ -207,25 +204,16 @@ validation → `PingclairConfig` → `ProxyState` → request execution → loca
 response or proxied response. A config type, enum variant, parser entry, or
 compiler node is not evidence that runtime behavior exists.
 
-## 🧭 CI (two-layer)
+## 🧭 CI
 
-CI is split so PRs get fast signal and `main` gets full verification:
+The first cut keeps one merge gate: `blocking-ci.yml` for pull requests and
+pushes to `main`. Its `CI required` job is the **single required status** and
+collates `rust-ci` (path-aware `just ci`), commit checks, security audit,
+cargo-deny, repo checks, codespell, docs lint, and the blob-size policy.
 
-- `blocking-ci.yml` is the merge gate for pull requests and pushes to `main`.
-  Its `CI required` job is the **single required status**. It runs the fast
-  `rust-ci` (path-aware `just ci` plus the known-flaky retry policy), the
-  Docker image build and smoke test, commit checks, security audit,
-  cargo-deny, repo checks, codespell, docs lint, and the blob-size policy.
-- `postmerge-ci.yml` runs after pushes to `main`: sharded nextest archives on
-  x86_64 and aarch64 (four shards each), release-profile clippy, and the
-  HTTP/3 suite.
-- Runners are `ubuntu-24.04` and `ubuntu-24.04-arm`; the Dockerfile is
-  `ubuntu:24.04`, pinned the same way. Third-party actions are SHA-pinned
-  with human-readable version comments, and checkouts use
-  `persist-credentials: false`.
-- `**full-ci**` branches or `workflow_dispatch` can run the full suite before
-  merge. See `.github/workflows/README.md` for the workflow map and the rules
-  for adding checks.
+The upstream release, Docker, FreeBSD, HTTP/3, postmerge and full-nextest
+workflows were removed. See `.github/workflows/README.md` for the surviving
+workflow map.
 
 CI should run only what changed, but never at the cost of a required
 invariant. Typical relationships:
@@ -234,7 +222,7 @@ invariant. Typical relationships:
 docs only          → docs lint, config example tests
 pingclair-config   → config tests, documentation tests, affected integration
 pingclair-proxy    → proxy tests, integration tests
-TLS or H3 paths    → Rust tests + H3/TLS validation
+TLS paths          → Rust tests + TLS validation
 Cargo.toml/lock    → workspace checks, cargo-shear, dependency guardrails
 shared core/policy → broader workspace validation
 ```

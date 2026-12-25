@@ -9,8 +9,7 @@
 # 🚫 Do not re-enable default setup: two scans of one commit produce duplicate
 # alerts, and the triggers would no longer be visible here.
 #
-# 🛡️ The workflow is deliberately not called by `blocking-ci.yml` or
-# `postmerge-ci.yml`; its result is advisory, not a merge gate. See
+# 🛡️ The workflow is deliberately not called by `blocking-ci.yml`; its result is advisory, not a merge gate. See
 # `.github/workflows/README.md`.
 
 name: CodeQL
