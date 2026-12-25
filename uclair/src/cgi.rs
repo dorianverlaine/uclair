@@ -13,13 +13,19 @@
 //! - enforced `script_timeout` with `kill_on_drop(true)` to prevent zombie/hung scripts.
 
 use bytes::Bytes;
+use futures_core::Stream;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header};
+use hyper::body::Frame;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::{Instant, Sleep};
 
 /// 📏 Hard ceiling on CGI response header block size (64 KiB).
 const MAX_CGI_HEADER_BYTES: usize = 64 * 1024;
@@ -182,11 +188,94 @@ pub(crate) struct ResolvedCgi {
     pub(crate) path_info: String,
 }
 
-/// 📬 Parsed CGI response ready to hand back to `hyper`.
+/// 📏 Streaming chunk size for CGI `stdout` (16 KiB keeps memory bounded on routers).
+const CGI_STREAM_CHUNK_BYTES: usize = 16 * 1024;
+
+/// 📬 Parsed CGI response header block plus a bounded streaming body.
 pub(crate) struct CgiResponse {
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
-    pub(crate) body: Bytes,
+    pub(crate) body: CgiBodyStream,
+}
+
+/// 🌊 Bounded async stream over a CGI child process's `stdout`.
+///
+/// Holds the child process (`kill_on_drop(true)`), optional `stdin` writer task,
+/// and `max_requests` concurrency permit so disconnecting a client reaps the
+/// script and frees its slot immediately without buffering large responses.
+pub(crate) struct CgiBodyStream {
+    prefix: Option<Bytes>,
+    stdout: Option<ChildStdout>,
+    child: Option<Child>,
+    deadline: Option<Pin<Box<Sleep>>>,
+    _permit: Option<OwnedSemaphorePermit>,
+    stdin_task: Option<tokio::task::JoinHandle<()>>,
+    done: bool,
+}
+
+impl Drop for CgiBodyStream {
+    fn drop(&mut self) {
+        if let Some(task) = self.stdin_task.take() {
+            task.abort();
+        }
+        // `child` has `kill_on_drop(true)`, so dropping it terminates the script.
+        self.stdout.take();
+        self.child.take();
+    }
+}
+
+impl Stream for CgiBodyStream {
+    type Item = Result<Frame<Bytes>, std::io::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+        if let Some(sleep) = &mut this.deadline
+            && sleep.as_mut().poll(cx).is_ready()
+        {
+            this.done = true;
+            this.stdout.take();
+            this.child.take();
+            return Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "CGI script timed out while streaming response",
+            ))));
+        }
+        if let Some(prefix) = this.prefix.take()
+            && !prefix.is_empty()
+        {
+            return Poll::Ready(Some(Ok(Frame::data(prefix))));
+        }
+        let Some(stdout) = &mut this.stdout else {
+            this.done = true;
+            return Poll::Ready(None);
+        };
+        let mut raw = vec![0u8; CGI_STREAM_CHUNK_BYTES];
+        let mut buf = ReadBuf::new(&mut raw);
+        match Pin::new(stdout).poll_read(cx, &mut buf) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => {
+                let n = buf.filled().len();
+                if n == 0 {
+                    this.done = true;
+                    this.stdout.take();
+                    this.child.take();
+                    Poll::Ready(None)
+                } else {
+                    raw.truncate(n);
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from(raw)))))
+                }
+            }
+            Poll::Ready(Err(err)) => {
+                this.done = true;
+                this.stdout.take();
+                this.child.take();
+                Poll::Ready(Some(Err(err)))
+            }
+        }
+    }
 }
 
 /// 🧾 Request metadata passed into CGI execution.
@@ -216,11 +305,13 @@ if (type(global.handle_request) == 'function') {
 }
 "#;
 
-/// 🐚 Executes a resolved CGI script or `ucode` bridge and returns the parsed HTTP response.
+/// 🐚 Executes a resolved CGI script or `ucode` bridge, parses its bounded
+/// header block, and returns a streaming response holding `permit` until EOF.
 pub(crate) async fn execute(
     resolved: &ResolvedCgi,
     req: CgiRequestMeta<'_>,
     timeout: Option<Duration>,
+    permit: Option<OwnedSemaphorePermit>,
 ) -> Result<CgiResponse, (StatusCode, &'static str)> {
     let mut cmd = match &resolved.kind {
         CgiKind::Executable(path) => {
@@ -340,46 +431,96 @@ pub(crate) async fn execute(
         .ok_or((StatusCode::BAD_GATEWAY, "502 Bad Gateway\n"))?;
 
     let body = req.body;
-    let io_future = async move {
-        let write_task = async move {
-            if let Some(mut stdin) = child_stdin.take() {
-                if !body.is_empty() {
-                    let _ = stdin.write_all(&body).await;
-                }
-                let _ = stdin.shutdown().await;
+    let stdin_task = tokio::spawn(async move {
+        if let Some(mut stdin) = child_stdin.take() {
+            if !body.is_empty() {
+                let _ = stdin.write_all(&body).await;
             }
+            let _ = stdin.shutdown().await;
+        }
+    });
+
+    let deadline_at = timeout.map(|limit| Instant::now() + limit);
+
+    // 🌊 Read ONLY the header block (capped at `MAX_CGI_HEADER_BYTES + 4`).
+    // Any body bytes that arrived in the same read become the first streamed chunk.
+    let mut header_buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    let (header_end, body_start) = loop {
+        if let Some(delim) = find_header_delimiter(&header_buf) {
+            break delim;
+        }
+        if header_buf.len() >= MAX_CGI_HEADER_BYTES + 4 {
+            stdin_task.abort();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "502 Bad Gateway (CGI headers too large)\n",
+            ));
+        }
+        let read_res = match deadline_at {
+            Some(at) => match tokio::time::timeout_at(at, child_stdout.read(&mut chunk)).await {
+                Ok(r) => r,
+                Err(_) => {
+                    stdin_task.abort();
+                    return Err((StatusCode::GATEWAY_TIMEOUT, "504 Gateway Timeout (CGI)\n"));
+                }
+            },
+            None => child_stdout.read(&mut chunk).await,
         };
-        let read_task = async move {
-            let mut raw = Vec::new();
-            let _ = child_stdout.read_to_end(&mut raw).await;
-            raw
-        };
-        let (_, output) = tokio::join!(write_task, read_task);
-        let _ = child.wait().await;
-        output
+        match read_res {
+            Ok(0) => {
+                stdin_task.abort();
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "502 Bad Gateway (malformed CGI headers)\n",
+                ));
+            }
+            Ok(n) => {
+                let keep = n.min((MAX_CGI_HEADER_BYTES + 4).saturating_sub(header_buf.len()));
+                header_buf.extend_from_slice(&chunk[..keep]);
+            }
+            Err(_) => {
+                stdin_task.abort();
+                return Err((StatusCode::BAD_GATEWAY, "502 Bad Gateway\n"));
+            }
+        }
     };
 
-    let raw_output = match timeout {
-        Some(limit) => tokio::time::timeout(limit, io_future)
-            .await
-            .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "504 Gateway Timeout (CGI)\n"))?,
-        None => io_future.await,
+    let Some((status, headers)) = parse_cgi_headers(&header_buf[..header_end]) else {
+        stdin_task.abort();
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            "502 Bad Gateway (malformed CGI headers)\n",
+        ));
+    };
+    let prefix = if body_start < header_buf.len() {
+        Some(Bytes::copy_from_slice(&header_buf[body_start..]))
+    } else {
+        None
     };
 
-    parse_cgi_output(&raw_output).ok_or((
-        StatusCode::BAD_GATEWAY,
-        "502 Bad Gateway (malformed CGI headers)\n",
-    ))
+    Ok(CgiResponse {
+        status,
+        headers,
+        body: CgiBodyStream {
+            prefix,
+            stdout: Some(child_stdout),
+            child: Some(child),
+            deadline: deadline_at.map(|at| Box::pin(tokio::time::sleep_until(at))),
+            _permit: permit,
+            stdin_task: Some(stdin_task),
+            done: false,
+        },
+    })
 }
 
-/// 🧾 Parses RFC 3875 CGI `stdout` (`Header: value\r\n\r\n<body>`).
-pub(crate) fn parse_cgi_output(raw: &[u8]) -> Option<CgiResponse> {
-    let (header_end, body_start) = find_header_delimiter(raw)?;
-    if header_end > MAX_CGI_HEADER_BYTES {
+/// 🧾 Parses RFC 3875 CGI header lines (`Status:`, implicit `302`, repeated `Set-Cookie:`).
+pub(crate) fn parse_cgi_headers(header_bytes: &[u8]) -> Option<(StatusCode, HeaderMap)> {
+    if header_bytes.len() > MAX_CGI_HEADER_BYTES {
         return None;
     }
 
-    let header_text = std::str::from_utf8(&raw[..header_end]).ok()?;
+    let header_text = std::str::from_utf8(header_bytes).ok()?;
     let mut status: Option<StatusCode> = None;
     let mut headers = HeaderMap::new();
     let mut has_location = false;
@@ -414,11 +555,14 @@ pub(crate) fn parse_cgi_output(raw: &[u8]) -> Option<CgiResponse> {
         StatusCode::OK
     });
 
-    Some(CgiResponse {
-        status: final_status,
-        headers,
-        body: Bytes::copy_from_slice(&raw[body_start..]),
-    })
+    Some((final_status, headers))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_cgi_output(raw: &[u8]) -> Option<(StatusCode, HeaderMap, Bytes)> {
+    let (header_end, body_start) = find_header_delimiter(raw)?;
+    let (status, headers) = parse_cgi_headers(&raw[..header_end])?;
+    Some((status, headers, Bytes::copy_from_slice(&raw[body_start..])))
 }
 
 fn find_header_delimiter(raw: &[u8]) -> Option<(usize, usize)> {
@@ -498,28 +642,35 @@ mod tests {
         assert!(UcodePrefix::parse("/cgi-bin/luci=/tmp/../a.uc").is_err());
     }
 
+    async fn collect_cgi_body(body: CgiBodyStream) -> Vec<u8> {
+        use http_body_util::{BodyExt, StreamBody};
+        StreamBody::new(body)
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec()
+    }
+
     #[test]
     fn parses_cgi_headers_status_location_and_multi_cookies() {
         let raw = b"Status: 201 Created\r\nContent-Type: text/plain\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\nhello";
-        let resp = parse_cgi_output(raw).unwrap();
-        assert_eq!(resp.status, StatusCode::CREATED);
-        assert_eq!(
-            resp.headers.get(header::CONTENT_TYPE).unwrap(),
-            "text/plain"
-        );
-        let cookies: Vec<&str> = resp
-            .headers
+        let (status, headers, body) = parse_cgi_output(raw).unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "text/plain");
+        let cookies: Vec<&str> = headers
             .get_all(header::SET_COOKIE)
             .iter()
             .map(|v| v.to_str().unwrap())
             .collect();
         assert_eq!(cookies, vec!["a=1", "b=2"]);
-        assert_eq!(&resp.body[..], b"hello");
+        assert_eq!(&body[..], b"hello");
 
-        let redirect = parse_cgi_output(b"Location: /cgi-bin/luci\n\n").unwrap();
-        assert_eq!(redirect.status, StatusCode::FOUND);
+        let (redir_status, redir_headers, _) =
+            parse_cgi_output(b"Location: /cgi-bin/luci\n\n").unwrap();
+        assert_eq!(redir_status, StatusCode::FOUND);
         assert_eq!(
-            redirect.headers.get(header::LOCATION).unwrap(),
+            redir_headers.get(header::LOCATION).unwrap(),
             "/cgi-bin/luci"
         );
     }
@@ -565,6 +716,9 @@ mod tests {
         );
         headers.insert(header::HOST, HeaderValue::from_static("router.lan:80"));
 
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = std::sync::Arc::clone(&sem).try_acquire_owned().unwrap();
+
         let resp = execute(
             &resolved,
             CgiRequestMeta {
@@ -578,13 +732,18 @@ mod tests {
                 body: Bytes::from_static(b"payload-123"),
             },
             cfg.script_timeout,
+            Some(permit),
         )
         .await
         .unwrap();
 
+        // Permit must remain held while the streamed CGI body is still open.
+        assert_eq!(sem.available_permits(), 0);
         assert_eq!(resp.status, StatusCode::OK);
+        let body_bytes = collect_cgi_body(resp.body).await;
+        assert_eq!(sem.available_permits(), 1);
         assert_eq!(
-            std::str::from_utf8(&resp.body).unwrap(),
+            std::str::from_utf8(&body_bytes).unwrap(),
             "M=POST Q=a=1&b=2 P=/extra/path H=ok B=payload-123"
         );
 
@@ -602,10 +761,12 @@ mod tests {
                 body: Bytes::new(),
             },
             None,
+            None,
         )
         .await
         .unwrap();
         assert_eq!(resp_no_timeout.status, StatusCode::OK);
+        let _ = collect_cgi_body(resp_no_timeout.body).await;
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -646,6 +807,7 @@ mod tests {
                 body: Bytes::new(),
             },
             cfg.script_timeout,
+            None,
         )
         .await
         .err()

@@ -519,8 +519,9 @@ async fn handle_request(
         && let Some(resolved) = cgi_cfg.resolve(req.uri().path())
     {
         // 🛡️ Acquire the `max_requests` CGI slot BEFORE buffering the 16 MiB
-        // request body so concurrent uploads cannot exhaust router memory.
-        let _cgi_permit = match &state.cgi_permits {
+        // request body so concurrent uploads cannot exhaust router memory, and
+        // transfer it into the response stream so it stays held until EOF.
+        let cgi_permit = match &state.cgi_permits {
             Some(sem) => match Arc::clone(sem).try_acquire_owned() {
                 Ok(permit) => Some(permit),
                 Err(_) => {
@@ -555,19 +556,17 @@ async fn handle_request(
             is_tls: state.is_tls,
             body: collected,
         };
-        return match cgi::execute(&resolved, meta, cgi_cfg.script_timeout).await {
+        return match cgi::execute(&resolved, meta, cgi_cfg.script_timeout, cgi_permit).await {
             Ok(resp) => {
                 let mut builder = Response::builder().status(resp.status);
                 for (name, val) in &resp.headers {
                     builder = builder.header(name, val);
                 }
-                if !resp.headers.contains_key(header::CONTENT_LENGTH) {
-                    builder = builder.header(header::CONTENT_LENGTH, resp.body.len());
-                }
                 let body = if is_head {
+                    drop(resp.body);
                     empty_body()
                 } else {
-                    full_body(resp.body)
+                    BoxBody::new(StreamBody::new(resp.body))
                 };
                 builder
                     .body(body)
