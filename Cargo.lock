@@ -2753,7 +2753,6 @@ name = "pingclair"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "arc-swap",
  "argon2",
  "async-trait",
  "bcrypt",
@@ -2764,17 +2763,14 @@ dependencies = [
  "clap_mangen",
  "flate2",
  "h2",
- "hickory-resolver",
  "http",
  "ipnet",
  "libc",
  "log",
- "nix",
  "parking_lot",
  "pingclair-api",
  "pingclair-config",
  "pingclair-core",
- "pingclair-l4",
  "pingclair-proxy",
  "pingclair-runtime",
  "pingclair-static",
@@ -2782,7 +2778,6 @@ dependencies = [
  "pingora",
  "pingora-core",
  "pingora-proxy",
- "pingora-runtime",
  "rcgen",
  "reqwest",
  "rustls",
@@ -2861,26 +2856,6 @@ name = "pingclair-fastcgi"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "pingclair-l4"
-version = "0.0.0"
-dependencies = [
- "arc-swap",
- "divan",
- "hickory-resolver",
- "ipnet",
- "libc",
- "pingclair-core",
- "pingclair-runtime",
- "prometheus",
- "proptest",
- "rustls",
- "serde_json",
- "tempfile",
  "tokio",
  "tracing",
 ]

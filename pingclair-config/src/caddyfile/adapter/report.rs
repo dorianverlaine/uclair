@@ -6,7 +6,7 @@
 //! `pingclair adapt` stops at the first error because partial configuration is
 //! unsafe to emit as JSON. During a migration, though, an operator pasting a
 //! real Caddyfile wants the whole inventory at once — which module directives
-//! the file uses, which ones already work natively (`rate_limit`, `layer4`),
+//! the file uses, which ones already work natively (`rate_limit`),
 //! which ones have open tracking issues, and what to run out of process or
 //! replace instead.
 //!
@@ -636,16 +636,6 @@ mod tests {
     #[test]
     fn report_collects_all_module_directives_across_all_four_statuses() {
         let source = r#"
-{
-    layer4 {
-        :9443 {
-            route {
-                proxy 127.0.0.1:5432
-            }
-        }
-    }
-}
-
 example.com {
     s3browser
     rate_limit 20 1m
@@ -659,8 +649,8 @@ example.com {
 }
 "#;
         let report = report_source(source, None).expect("report parses");
-        assert_eq!(report.total_occurrences(), 5);
-        assert_eq!(report.native_count(), 2);
+        assert_eq!(report.total_occurrences(), 4);
+        assert_eq!(report.native_count(), 1);
         assert_eq!(report.tracked_count(), 1);
         assert_eq!(report.out_of_process_count(), 1);
         assert_eq!(report.refused_count(), 1);
@@ -670,9 +660,8 @@ example.com {
         assert!(report.other_error.is_none());
 
         let rendered = report.render();
-        assert!(rendered.contains("5 third-party module directive(s) found"));
-        assert!(rendered.contains("2 native, 1 tracked, 1 out-of-process, 1 refused"));
-        assert!(rendered.contains("github.com/mholt/caddy-l4"));
+        assert!(rendered.contains("4 third-party module directive(s) found"));
+        assert!(rendered.contains("1 native, 1 tracked, 1 out-of-process, 1 refused"));
         assert!(rendered.contains("github.com/mholt/caddy-ratelimit"));
         assert!(rendered.contains("github.com/techknowlogick/caddy-s3browser"));
         assert!(rendered.contains("github.com/greenpau/caddy-security"));
@@ -686,16 +675,6 @@ example.com {
     #[test]
     fn report_succeeds_when_only_native_modules_are_used() {
         let source = r#"
-{
-    layer4 {
-        :9443 {
-            route {
-                proxy 127.0.0.1:5432
-            }
-        }
-    }
-}
-
 example.com {
     rate_limit 10 1m
     replace "old" "new"
@@ -703,8 +682,8 @@ example.com {
 }
 "#;
         let report = report_source(source, None).expect("report succeeds");
-        assert_eq!(report.total_occurrences(), 3);
-        assert_eq!(report.native_count(), 3);
+        assert_eq!(report.total_occurrences(), 2);
+        assert_eq!(report.native_count(), 2);
         assert_eq!(report.blocking_count(), 0);
         assert!(!report.has_blockers());
         assert!(report.adapted.is_some());

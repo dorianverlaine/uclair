@@ -11,12 +11,11 @@
 
 use crate::compiler::{CompileError, CompileResult, is_valid_srv_label};
 use pingclair_core::config::{
-    DnsProviderConfig, DynamicUpstreamConfig, HandlerConfig, Layer4Dynamic, Matcher,
-    PingclairConfig, SecretString, normalize_admin_origin, normalize_cors_origin,
-    normalize_domain_host, normalize_domain_pattern, normalize_host_matcher_entry,
-    normalize_host_or_hostport, normalize_site_name, normalize_strict_domain_host,
+    DnsProviderConfig, DynamicUpstreamConfig, HandlerConfig, Matcher, PingclairConfig,
+    SecretString, normalize_admin_origin, normalize_cors_origin, normalize_domain_host,
+    normalize_domain_pattern, normalize_host_matcher_entry, normalize_host_or_hostport,
+    normalize_site_name, normalize_strict_domain_host,
 };
-use std::net::SocketAddr;
 
 // MARK: - Normalization
 
@@ -100,33 +99,6 @@ pub(crate) fn normalize(config: &mut PingclairConfig) {
         for vars_rule in &mut server.vars_routes {
             if let Some(matcher) = vars_rule.matcher.as_mut() {
                 normalize_matcher(matcher);
-            }
-        }
-    }
-
-    for server in &mut config.layer4 {
-        for route in &mut server.routes {
-            for matcher in &mut route.matches {
-                if let Some(tls) = matcher.tls.as_mut() {
-                    for sni in &mut tls.sni {
-                        if let Ok(normalized) = normalize_domain_host(sni) {
-                            *sni = normalized;
-                        }
-                    }
-                }
-            }
-            if !route.upstream.is_empty()
-                && route.upstream.parse::<SocketAddr>().is_err()
-                && let Some((host, port)) = route.upstream.rsplit_once(':')
-                && port.parse::<u16>().is_ok_and(|p| p != 0)
-                && let Ok(normalized) = normalize_domain_host(host)
-            {
-                route.upstream = format!("{normalized}:{port}");
-            }
-            if let Some(Layer4Dynamic::A(dns)) = route.dynamic.as_mut()
-                && let Ok(normalized) = normalize_strict_domain_host(&dns.name)
-            {
-                dns.name = normalized;
             }
         }
     }

@@ -30,8 +30,6 @@ pub mod dns_providers;
 mod domains;
 mod header_fields;
 mod https_port;
-mod layer4;
-mod layer4_dynamic;
 mod retired_placeholders;
 mod shared_ports;
 mod typed_text;
@@ -234,7 +232,6 @@ fn merge_files(
             }
         }
         final_config.servers.extend(config.servers);
-        final_config.layer4.extend(config.layer4);
 
         // 🗂️ Two admin listeners is not a shape the runtime has, so a second
         // file naming one is refused rather than quietly replacing the first.

@@ -20,8 +20,7 @@ plus the few words Pingclair adds for capabilities upstream has no word for.
 | `routing.pingclair` | Reusable `&(name)` / `invoke`, `map`, named `log` channels with `log_name` and `log_append`, `uri`, `try_files`, and `handle_errors` proxying. |
 | `security.pingclair` | Global `deny`, `cors`, `access_control`, `rate_limit`, and `basic_auth`. |
 | `full_featured.pingclair` | A comprehensive tour of directives; CI validates it after generating `/etc/pingclair/certs/example.com.{pem,key}`. |
-| `idn.pingclair` | Unicode internationalized domain names across HTTP, TLS, access rules, and Layer 4. |
-| `layer4.pingclair` | TCP routing by TLS ClientHello (`sni`, `alpn`), `remote_ip`, `dynamic a` upstreams, and session JSON logging. |
+| `idn.pingclair` | Unicode internationalized domain names across HTTP, TLS, and access rules. |
 | `extensions.pingclair` | Pingclair extensions beside upstream Caddyfile grammar: `deny`, `limits`, `gzip_types`, `access_control`, per-proxy `cache`, and `negotiate markdown` (plus global `allow_empty` for intentionally idle processes). |
 | `public/` | Static files the examples point at, fetched by `scripts/install.sh`. |
 
@@ -75,7 +74,7 @@ cargo +1.100.1 nextest run -p pingclair-config --test documentation
 
 ## ✍️ Adding an example
 
-1. One topic per file, named after it: `layer4.pingclair`, `extensions.pingclair`.
+1. One topic per file, named after it: `idn.pingclair`, `extensions.pingclair`.
 2. Start with a comment saying what the file demonstrates, and what a reader
    should notice — an order, a default, a spelling that is easy to get wrong.
 3. Prefer `tls internal` and high ports, so the file can be validated and run

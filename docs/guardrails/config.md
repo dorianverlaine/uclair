@@ -129,8 +129,8 @@ readings behind it are the whole argument — no other server's behaviour is.
    still gets a Pingclairfile spelling, chosen by two rules so nobody has to
    invent one: it sits **where upstream keeps options of that kind** —
    `limits` or `servers` for listener bounds, `file_server` for file serving,
-   `reverse_proxy` for proxying, the global options for process-wide settings,
-   `layer4` for TCP — and it takes **nginx's name when nginx has the concept**
+   `reverse_proxy` for proxying, the global options for process-wide settings
+   — and it takes **nginx's name when nginx has the concept**
    (`send_timeout`, `keepalive_requests`, `deny`). An extension adds a word; it
    never changes what an existing one means. A directive this build does not
    implement is refused by name rather than ignored. The one deliberate

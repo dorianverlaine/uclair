@@ -163,7 +163,7 @@ impl TlsManager {
     ///
     /// No certificate store is opened, no ACME manager is constructed, and the
     /// challenge journal stays in memory, so startup touches no data
-    /// directory. A pure L4 relay or a plaintext-only HTTP site has nothing to
+    /// directory. A plaintext-only HTTP site has nothing to
     /// resolve a certificate for; constructing the persistent manager there
     /// turned a read-only root filesystem into a startup failure for a feature
     /// the operator never asked to use.

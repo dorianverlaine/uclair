@@ -1,20 +1,11 @@
-# 🌍 Internationalized domain names (IDN) across HTTP, TLS, access rules, and Layer 4.
+# 🌍 Internationalized domain names (IDN) across HTTP, TLS, and access rules.
 #
 # Valid Unicode U-labels and `*.` wildcards normalize once at configuration load time
 # to canonical lowercase ASCII A-labels (`xn--...`), so routing, certificates, CORS,
-# referer access rules, upstreams, and L4 SNI all match incoming punycode traffic.
+# referer access rules, and upstreams all match incoming punycode traffic.
 {
 	admin 127.0.0.1:2019 {
 		origins https://例子.测试
-	}
-
-	layer4 {
-		:9443 {
-			@zh tls sni 例子.测试
-			route @zh {
-				proxy 127.0.0.1:8443
-			}
-		}
 	}
 }
 

@@ -104,7 +104,7 @@ jobs:
             # exist on a real deployment, so it is left out on purpose.
             echo "🧾 Validating the examples"
             for config in examples/basic.pingclair examples/reverse_proxy.pingclair \
-              examples/layer4.pingclair examples/extensions.pingclair site/Pingclairfile; do
+              examples/extensions.pingclair site/Pingclairfile; do
               "${BIN}" validate --config "${config}"
             done
 

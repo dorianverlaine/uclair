@@ -498,12 +498,6 @@ pub(super) static GLOBAL_OPTIONS: &[Spec] = &[
     implemented("grace_period"),
     implemented("http_port"),
     implemented("https_port"),
-    native_plugin(
-        "layer4",
-        "github.com/mholt/caddy-l4",
-        "layer4",
-        "Pingclair provides bounded TCP routing in the global `layer4` block (SNI, ALPN, and source-IP matching with `proxy`, `upstream`, `dynamic a`, and outbound `proxy_protocol v1|v2`); other `caddy-l4` matchers and handlers are outside this subset.",
-    ),
     implemented("local_certs"),
     implemented("log"),
     implemented("metrics"),
@@ -809,7 +803,7 @@ pub fn recognised_but_unimplemented() -> impl Iterator<Item = &'static str> {
 }
 
 /// 📦 Package path for a native Pingclair capability that matches a
-/// third-party Caddy module (`rate_limit`, `layer4`, `dns cloudflare`), read
+/// third-party Caddy module (`rate_limit`, `dns cloudflare`), read
 /// directly from this table by `list-modules --packages`.
 pub fn native_module_package(name: &str) -> Option<&'static str> {
     DIRECTIVES
@@ -1287,21 +1281,11 @@ mod tests {
     /// `OutOfProcess`, `Refused`), pinning the rendered error shapes.
     #[test]
     fn plugin_diagnostics_cover_all_four_statuses() {
-        // 1. Native: `rate_limit` and `layer4` compile directly, misplaced
-        // `layer4` inside a site block points to the native global block, and
-        // native-alternative plugins (`expires`, `ratelimit`, `cache`) direct
+        // 1. Native: `rate_limit` compiles directly, and native-alternative
+        // plugins (`expires`, `ratelimit`, `cache`) direct
         // operators to Pingclair's built-in directive.
         crate::compile("example.com {\n    rate_limit 10 1m\n    respond \"ok\"\n}")
             .expect("native rate_limit compiles");
-        crate::compile(
-            "{\n    layer4 {\n        :9443 {\n            route {\n                proxy 127.0.0.1:8080\n            }\n        }\n    }\n}",
-        )
-        .expect("native layer4 compiles");
-        let misplaced_layer4 = crate::compile("example.com {\n    layer4 {\n    }\n}")
-            .expect_err("site-level layer4 must explain its native home")
-            .to_string();
-        assert!(misplaced_layer4.contains("github.com/mholt/caddy-l4"));
-        assert!(misplaced_layer4.contains("natively via `layer4`"));
 
         let expires_err = crate::compile("example.com {\n    expires 1h\n}")
             .expect_err("expires must redirect to header")
