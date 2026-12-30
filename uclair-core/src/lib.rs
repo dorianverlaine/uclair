@@ -45,13 +45,11 @@ pub const VERSION: &str = if IS_DEV_BUILD {
     env!("CARGO_PKG_VERSION")
 };
 
-/// 🏷️ The `Pingclair/<version>` token for CGI's `SERVER_SOFTWARE`.
-///
-/// ⚡ A constant so the FastCGI path does not format it on every request.
+/// 🏷️ The `uclair/<version>` token for CGI's `SERVER_SOFTWARE`.
 pub const SERVER_SOFTWARE: &str = if IS_DEV_BUILD {
-    "Pingclair/0.0.0-dev"
+    "uclair/0.0.0-dev"
 } else {
-    concat!("Pingclair/", env!("CARGO_PKG_VERSION"))
+    concat!("uclair/", env!("CARGO_PKG_VERSION"))
 };
 
 const fn str_eq(a: &str, b: &str) -> bool {

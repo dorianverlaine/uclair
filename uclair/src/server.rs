@@ -434,6 +434,22 @@ async fn handle_request(
     peer: SocketAddr,
     conn_local: SocketAddr,
 ) -> Response<RespBody> {
+    let mut resp = handle_request_inner(req, state, peer, conn_local).await;
+    // Match upstream Pingclair: advertise the bare product name when the
+    // response does not already carry an explicit `Server` header.
+    if !resp.headers().contains_key(header::SERVER) {
+        resp.headers_mut()
+            .insert(header::SERVER, HeaderValue::from_static("uclair"));
+    }
+    resp
+}
+
+async fn handle_request_inner(
+    req: Request<Incoming>,
+    state: &ListenerState,
+    peer: SocketAddr,
+    conn_local: SocketAddr,
+) -> Response<RespBody> {
     // 🛡️ Match `uhttpd/client.c:rfc1918_filter_check`: inspect the accepted
     // socket's real local IP (`conn_local`), NOT the wildcard bind address
     // (`0.0.0.0` / `[::]`), otherwise LAN clients are falsely rejected.
@@ -1010,6 +1026,10 @@ mod tests {
         )
         .await;
         assert!(resp.starts_with("HTTP/1.1 403 "), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase().contains("\r\nserver: uclair\r\n"),
+            "{resp}"
+        );
 
         // Wildcard 0.0.0.0 listener must ALLOW RFC1918 peer -> RFC1918 accepted socket.
         let resp = hit(
@@ -1020,6 +1040,10 @@ mod tests {
         )
         .await;
         assert!(resp.starts_with("HTTP/1.1 404 "), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase().contains("\r\nserver: uclair\r\n"),
+            "{resp}"
+        );
     }
 
     #[cfg(unix)]
