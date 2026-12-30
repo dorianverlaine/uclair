@@ -1,6 +1,8 @@
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 if [ -x /etc/init.d/uclair ] && /etc/init.d/uclair enabled >/dev/null 2>&1; then
-	/etc/init.d/uclair reload >/dev/null 2>&1 || /etc/init.d/uclair restart >/dev/null 2>&1 || true
+	# Always restart on upgrade: procd reload skips restarting when UCI/cert hashes
+	# did not change, leaving the old binary running in memory.
+	/etc/init.d/uclair restart >/dev/null 2>&1 || true
 fi
 exit 0
