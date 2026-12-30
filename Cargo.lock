@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "uclair"
-version = "0.0.0"
+version = "0.0.1-alpha.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "uclair-core"
-version = "0.0.0"
+version = "0.0.1-alpha.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "uclair-static"
-version = "0.0.0"
+version = "0.0.1-alpha.2"
 dependencies = [
  "async-compression",
  "bytes",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "uclair-tls"
-version = "0.0.0"
+version = "0.0.1-alpha.2"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
