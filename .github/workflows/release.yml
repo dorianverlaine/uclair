@@ -25,15 +25,15 @@ jobs:
         include:
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-26.04-arm
-            openwrt_arch: aarch64_generic
+            openwrt_arches: "aarch64_generic aarch64_cortex-a53"
             use_zig: false
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-26.04
-            openwrt_arch: x86_64
+            openwrt_arches: "x86_64"
             use_zig: false
           - target: armv7-unknown-linux-musleabihf
             runner: ubuntu-26.04
-            openwrt_arch: arm_cortex-a7_neon-vfpv4
+            openwrt_arches: "arm_cortex-a7_neon-vfpv4"
             use_zig: true
     defaults:
       run:
@@ -115,25 +115,28 @@ jobs:
 
           out_dir="${RUNNER_TEMP}/release-${{ matrix.target }}"
           stage_tar="${RUNNER_TEMP}/tar-${{ matrix.target }}/uclair-${ver_label}-${{ matrix.target }}"
-          feed_dir="${RUNNER_TEMP}/feed-${{ matrix.target }}"
-          mkdir -p "${out_dir}" "${stage_tar}" "${feed_dir}"
+          mkdir -p "${out_dir}" "${stage_tar}"
 
           cp "${bin}" "${stage_tar}/uclair"
           chmod 0755 "${stage_tar}/uclair"
           cp LICENSE NOTICE README.md "${stage_tar}/"
           tar -C "$(dirname "${stage_tar}")" -czf "${out_dir}/uclair-${ver_label}-${{ matrix.target }}.tar.gz" "$(basename "${stage_tar}")"
 
-          scripts/build-openwrt-apk.sh \
-            --bin "${bin}" \
-            --version "${raw_ver}" \
-            --arch "${{ matrix.openwrt_arch }}" \
-            --index \
-            --output "${feed_dir}"
+          for ow_arch in ${{ matrix.openwrt_arches }}; do
+            feed_dir="${RUNNER_TEMP}/feed-${{ matrix.target }}-${ow_arch}"
+            mkdir -p "${feed_dir}"
+            scripts/build-openwrt-apk.sh \
+              --bin "${bin}" \
+              --version "${raw_ver}" \
+              --arch "${ow_arch}" \
+              --index \
+              --output "${feed_dir}"
 
-          apk_src="$(ls -1 "${feed_dir}"/uclair-*.apk)"
-          apk_base="$(basename "${apk_src}" .apk)"
-          cp "${apk_src}" "${out_dir}/${apk_base}-${{ matrix.openwrt_arch }}.apk"
-          tar -C "${feed_dir}" -czf "${out_dir}/${apk_base}-${{ matrix.openwrt_arch }}-apk-feed.tar.gz" "$(basename "${apk_src}")" packages.adb
+            apk_src="$(ls -1 "${feed_dir}"/uclair-*.apk)"
+            apk_base="$(basename "${apk_src}" .apk)"
+            cp "${apk_src}" "${out_dir}/${apk_base}-${ow_arch}.apk"
+            tar -C "${feed_dir}" -czf "${out_dir}/${apk_base}-${ow_arch}-apk-feed.tar.gz" "$(basename "${apk_src}")" packages.adb
+          done
           ls -lh "${out_dir}"
 
       - name: Upload target release assets

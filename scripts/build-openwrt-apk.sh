@@ -172,6 +172,7 @@ docker run "${DOCKER_ARGS[@]}" "${APK_BUILDER_IMAGE}" sh -eu -c "
     apk mkpkg \
         ${SIGN_FLAG} \
         --compat 3.0.0 \
+        --xattrs=no \
         --info name:uclair \
         --info version:${APK_VERSION} \
         --info description:'Lightweight memory-safe OpenWrt uhttpd replacement built on hyper and rustls' \
