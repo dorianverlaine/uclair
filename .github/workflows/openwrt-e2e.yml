@@ -56,4 +56,34 @@ jobs:
       - name: Run OpenWrt 25.12.1 differential E2E suite
         run: scripts/test-openwrt-e2e.sh "${CARGO_TARGET_DIR}/aarch64-unknown-linux-musl/release/uclair"
 
+      - name: Build and verify OpenWrt 25.12.1 APK v3 package
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/openwrt-apk"
+          scripts/build-openwrt-apk.sh \
+            --bin "${CARGO_TARGET_DIR}/aarch64-unknown-linux-musl/release/uclair" \
+            --index \
+            --output "${out_dir}"
+          apk_file="$(basename "$(ls -1 "${out_dir}"/uclair-*.apk)")"
+          docker run --rm \
+            -v "${out_dir}:/tmp/repo:ro" \
+            --entrypoint /bin/sh \
+            ghcr.io/openwrt/rootfs@sha256:4e6106f2115722ba49d9daffa303e34c6b04cf1751691319460378f114d94b15 -c "
+              set -eu
+              mkdir -p /var/lock
+              apk add --allow-untrusted --force-missing-repositories --repositories-file /dev/null --repository /tmp/repo/packages.adb uclair
+              apk query --installed --fields name,version,arch,depends uclair
+              sh -n /etc/init.d/uclair
+              sh -n /usr/sbin/uclair-cutover
+              /usr/sbin/uclair version
+              /usr/sbin/uclair-cutover status
+              apk del --force-missing-repositories --repositories-file /dev/null uclair
+              test ! -e /usr/sbin/uclair
+              test ! -e /etc/init.d/uclair
+              test ! -e /usr/sbin/uclair-cutover
+              apk add --allow-untrusted --force-missing-repositories --repositories-file /dev/null /tmp/repo/${apk_file}
+              test -x /usr/sbin/uclair
+              apk del --force-missing-repositories --repositories-file /dev/null uclair
+            "
+
       - uses: ./.github/actions/check-clean-worktree

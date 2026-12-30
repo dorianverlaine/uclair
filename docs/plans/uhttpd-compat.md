@@ -1,6 +1,6 @@
 # uhttpd compatibility: what Petitclair has to grow
 
-Status: design note for `uclair`'s OpenWrt compatibility surface. P0 (static/TLS/UCI), P1 (CGI/ucode), and P2 (hardened `/ubus` JSON-RPC + pure-Rust `ubusd` wire client) are implemented and unit-tested locally; live `xr30` / P3 cutover verification is still pending.
+Status: design note for `uclair`'s OpenWrt compatibility surface. P0 (static/TLS/UCI), P1 (CGI/ucode), and P2 (hardened `/ubus` JSON-RPC + pure-Rust `ubusd` wire client) are implemented and verified in OpenWrt 25.12.1 CI containers; P3 APK v3 packaging (`scripts/build-openwrt-apk.sh`), `procd` init (`/etc/init.d/uclair`), and `uclair-cutover` are implemented; live `xr30` / router `80`/`443` cutover verification is still pending.
 
 The first target is the `xr30` gateway (ImmortalWrt 25.12.1, aarch64, musl).
 The observed `uhttpd` is 62,418 bytes and listens on `0.0.0.0:80` and
