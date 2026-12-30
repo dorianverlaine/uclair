@@ -10,7 +10,7 @@ permissions:
 jobs:
   changed:
     name: Detect changed areas
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     outputs:
       rust: ${{ steps.detect.outputs.rust }}
       workflows: ${{ steps.detect.outputs.workflows }}
@@ -53,7 +53,7 @@ jobs:
 
   lint:
     name: Format & lint
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: changed
     if: ${{ needs.changed.outputs.rust == 'true' || needs.changed.outputs.workflows == 'true' }}
     timeout-minutes: 30
@@ -116,7 +116,7 @@ jobs:
 
   tests:
     name: Tests
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: changed
     if: ${{ needs.changed.outputs.rust == 'true' || needs.changed.outputs.workflows == 'true' }}
     timeout-minutes: 45
@@ -165,7 +165,7 @@ jobs:
     name: CI results (required)
     needs: [changed, lint, tests]
     if: ${{ always() }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     steps:
       - name: Summarize
         shell: bash

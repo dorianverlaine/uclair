@@ -27,7 +27,8 @@ one required status.
 | `blob-size-policy.yml` | workflow_call | 512 KB blob budget with allowlist |
 | `codeql.yml` | weekly schedule, dispatch | Advisory CodeQL analysis, outside the merge gate |
 
-All jobs run on GitHub-hosted `ubuntu-24.04-arm` runners. `openwrt-e2e.yml`
+All jobs run on GitHub-hosted `ubuntu-26.04-arm` runners (`release.yml` also
+uses `ubuntu-26.04` for x86_64 and armv7 builds). `openwrt-e2e.yml`
 pulls the pinned 4.8 MB official OpenWrt 25.12.1 `armsr/armv8` rootfs image by
 digest; none of the other jobs use Docker or the upstream builder image.
 
