@@ -9,7 +9,7 @@
 //! - strict 64 KiB request body ceiling enforced via `Limited` before parsing;
 //! - strict `Content-Type: application/json` check on `POST`;
 //! - pre-parse zero-allocation JSON nesting depth cap (`MAX_JSON_DEPTH = 16`);
-//! - strict batch length cap (`MAX_BATCH_LEN = 16`) and empty-batch rejection;
+//! - strict batch length cap (`MAX_BATCH_LEN = 64`) and empty-batch rejection;
 //! - `list` path count cap (`MAX_LIST_PATHS = 64`), string-only validation, and
 //!   first-seen deduplication so repeated paths are queried and emitted once;
 //! - incremental serialized response size ceiling (`MAX_RESPONSE_BYTES = 1 MiB`)
@@ -43,7 +43,7 @@ pub(crate) const MAX_UBUS_POST_BYTES: usize = 65_536;
 /// 🛡️ Maximum nesting depth allowed in incoming JSON-RPC payloads.
 pub(crate) const MAX_JSON_DEPTH: usize = 16;
 /// 🛡️ Maximum elements allowed in a single JSON-RPC batch request.
-pub(crate) const MAX_BATCH_LEN: usize = 16;
+pub(crate) const MAX_BATCH_LEN: usize = 64;
 /// 🛡️ Maximum object paths accepted in a single JSON-RPC `list` call.
 pub(crate) const MAX_LIST_PATHS: usize = 64;
 /// 🛡️ Maximum accumulated JSON response bytes for one `list`, batch, or HTTP response (1 MiB).
@@ -324,10 +324,7 @@ impl UbusHandler {
             );
         }
 
-        let is_legacy = subpath.is_empty() || subpath == "/";
-        let call_object = if is_legacy {
-            None
-        } else if let Some(obj) = subpath.strip_prefix("/call/") {
+        let call_object = if let Some(obj) = subpath.strip_prefix("/call/") {
             if !is_valid_object_path(obj) {
                 return json_response(
                     StatusCode::OK,
@@ -336,6 +333,8 @@ impl UbusHandler {
                 );
             }
             Some(obj)
+        } else if is_legacy_post_subpath(subpath) {
+            None
         } else {
             return UbusHttpResponse {
                 status: StatusCode::NOT_FOUND,
@@ -785,6 +784,25 @@ fn check_json_depth(input: &[u8], max_depth: usize) -> bool {
     true
 }
 
+/// Allows legacy `POST /ubus` requests with LuCI's `rpc.js` diagnostic label
+/// suffix (`/<obj>.<method>[;<obj>.<method>...]`, or `//...` when `env.ubuspath`
+/// ends with `/`) while keeping nested/traversal paths and `/list` rejected.
+fn is_legacy_post_subpath(subpath: &str) -> bool {
+    if subpath.is_empty() || subpath == "/" {
+        return true;
+    }
+    let Some(rest) = subpath.strip_prefix('/') else {
+        return false;
+    };
+    let label = rest.strip_prefix('/').unwrap_or(rest);
+    if label.is_empty() || label == "list" || label.contains("..") {
+        return false;
+    }
+    label
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b';' | b':' | b'*'))
+}
+
 fn is_json_content_type(headers: &HeaderMap) -> bool {
     let Some(raw) = headers
         .get(header::CONTENT_TYPE)
@@ -996,6 +1014,40 @@ mod tests {
         assert_eq!(handler.match_subpath("/ubus/"), Some("/"));
         assert_eq!(handler.match_subpath("/ubus/list"), Some("/list"));
         assert_eq!(handler.match_subpath("/ubusfoo"), None);
+    }
+
+    #[tokio::test]
+    async fn legacy_post_accepts_luci_rpc_label_subpaths_and_rejects_nested() {
+        let handler = make_handler(Arc::new(MockUbus::new(vec![], true)), 1024, 500);
+        let body = br#"[{"jsonrpc":"2.0","id":1,"method":"list"}]"#;
+
+        for ok_subpath in [
+            "",
+            "/",
+            "/system.info",
+            "//system.info;luci.getMountPoints;luci-rpc.getNetworkDevices",
+            "//hostapd.phy0-ap0.get_clients;system.board",
+        ] {
+            let resp = handler
+                .handle_http(&Method::POST, ok_subpath, &json_headers(), body)
+                .await;
+            assert_eq!(
+                resp.status,
+                StatusCode::OK,
+                "expected 200 for {ok_subpath:?}"
+            );
+        }
+
+        for bad_subpath in ["/list", "/unknown/nested", "/..", "//a/b"] {
+            let resp = handler
+                .handle_http(&Method::POST, bad_subpath, &json_headers(), body)
+                .await;
+            assert_eq!(
+                resp.status,
+                StatusCode::NOT_FOUND,
+                "expected 404 for {bad_subpath:?}"
+            );
+        }
     }
 
     #[tokio::test]
