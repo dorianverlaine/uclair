@@ -197,8 +197,8 @@ jobs:
           if [[ "${tag}" == *-* ]]; then
             flags+=(--prerelease)
           fi
-          if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release upload "${tag}" dist-release/* --clobber
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${tag}" --repo "${GITHUB_REPOSITORY}" dist-release/* --clobber
           else
-            gh release create "${tag}" dist-release/* --title "uclair ${tag}" "${flags[@]}"
+            gh release create "${tag}" --repo "${GITHUB_REPOSITORY}" dist-release/* --title "uclair ${tag}" "${flags[@]}"
           fi
