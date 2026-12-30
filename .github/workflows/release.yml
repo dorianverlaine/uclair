@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/build-openwrt-apk.sh"
+      - "openwrt/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            openwrt_arch: aarch64_generic
+            use_zig: false
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            openwrt_arch: x86_64
+            use_zig: false
+          - target: armv7-unknown-linux-musleabihf
+            runner: ubuntu-24.04
+            openwrt_arch: arm_cortex-a7_neon-vfpv4
+            use_zig: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native musl toolchain
+        if: ${{ !matrix.use_zig }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools file binutils
+
+      - name: Install zig and cargo-zigbuild for cross musl
+        if: ${{ matrix.use_zig }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-pip file binutils
+          python3 -m pip install --user --break-system-packages ziglang
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Install cargo-zigbuild
+        if: ${{ matrix.use_zig }}
+        uses: taiki-e/install-action@5b4d68e2e660441203ab128a23676f1e4faf1532 # v2.86.3
+        with:
+          tool: cargo-zigbuild
+
+      - uses: ./.github/actions/setup-ci
+
+      - name: Install Rust 1.100.1 with target
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          profile: release
+          cache-scope: release-${{ matrix.target }}
+          r2-endpoint: ${{ vars.R2_CACHE_ENDPOINT }}
+          r2-bucket: ${{ vars.R2_CACHE_BUCKET }}
+          r2-access-key-id: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+
+      - name: Build static musl release binary
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.use_zig }}" = "true" ]; then
+            cargo +1.100.1 zigbuild --release --locked --bin uclair --target "${{ matrix.target }}"
+          else
+            cargo +1.100.1 build --release --locked --bin uclair --target "${{ matrix.target }}"
+          fi
+          bin="${CARGO_TARGET_DIR}/${{ matrix.target }}/release/uclair"
+          ls -lh "${bin}"
+          file "${bin}"
+          if readelf -d "${bin}" 2>/dev/null | grep -q "NEEDED"; then
+            echo "::error::expected statically linked musl binary, found NEEDED entries:"
+            readelf -d "${bin}"
+            exit 1
+          fi
+          printf "gzip -9: %s bytes\n" "$(gzip -9 -c "${bin}" | wc -c)"
+
+      - name: Package tarball and OpenWrt APK v3
+        run: |
+          set -euo pipefail
+          bin="${CARGO_TARGET_DIR}/${{ matrix.target }}/release/uclair"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            raw_ver="${GITHUB_REF_NAME}"
+          else
+            cargo_ver="$(grep -m1 '^version = ' Cargo.toml | sed 's/^version = "\(.*\)"/\1/')"
+            raw_ver="v${cargo_ver}-dev"
+          fi
+          ver_label="${raw_ver#v}"
+
+          out_dir="${RUNNER_TEMP}/release-${{ matrix.target }}"
+          stage_tar="${RUNNER_TEMP}/tar-${{ matrix.target }}/uclair-${ver_label}-${{ matrix.target }}"
+          feed_dir="${RUNNER_TEMP}/feed-${{ matrix.target }}"
+          mkdir -p "${out_dir}" "${stage_tar}" "${feed_dir}"
+
+          cp "${bin}" "${stage_tar}/uclair"
+          chmod 0755 "${stage_tar}/uclair"
+          cp LICENSE NOTICE README.md "${stage_tar}/"
+          tar -C "$(dirname "${stage_tar}")" -czf "${out_dir}/uclair-${ver_label}-${{ matrix.target }}.tar.gz" "$(basename "${stage_tar}")"
+
+          scripts/build-openwrt-apk.sh \
+            --bin "${bin}" \
+            --version "${raw_ver}" \
+            --arch "${{ matrix.openwrt_arch }}" \
+            --index \
+            --output "${feed_dir}"
+
+          apk_src="$(ls -1 "${feed_dir}"/uclair-*.apk)"
+          apk_base="$(basename "${apk_src}" .apk)"
+          cp "${apk_src}" "${out_dir}/${apk_base}-${{ matrix.openwrt_arch }}.apk"
+          tar -C "${feed_dir}" -czf "${out_dir}/${apk_base}-${{ matrix.openwrt_arch }}-apk-feed.tar.gz" "$(basename "${apk_src}")" packages.adb
+          ls -lh "${out_dir}"
+
+      - name: Upload target release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-${{ matrix.target }}
+          path: ${{ runner.temp }}/release-${{ matrix.target }}/*
+          if-no-files-found: error
+
+  bundle:
+    name: Bundle checksums
+    needs: [build]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Download target assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: assets-*
+          merge-multiple: true
+          path: dist-release
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist-release
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uclair-release-assets
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [bundle]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - name: Download combined release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: uclair-release-assets
+          path: dist-release
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          flags=(--generate-notes)
+          if [[ "${tag}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release upload "${tag}" dist-release/* --clobber
+          else
+            gh release create "${tag}" dist-release/* --title "uclair ${tag}" "${flags[@]}"
+          fi

@@ -22,7 +22,8 @@ one required status.
 | `repo-checks.yml` | workflow_call | Repository invariant helpers, blob-size policy |
 | `codespell.yml` | workflow_call | Spelling check |
 | `docs-lint.yml` | workflow_call | Markdown structure check |
-| `openwrt-e2e.yml` | workflow_call, dispatch | Static `aarch64-unknown-linux-musl` build + real OpenWrt 25.12.1 (`ubusd`/`rpcd`/LuCI/`uhttpd` parity) E2E |
+| `openwrt-e2e.yml` | workflow_call, dispatch | Static `aarch64-unknown-linux-musl` build + real OpenWrt 25.12.1 (`ubusd`/`rpcd`/LuCI/`uhttpd` parity) E2E + APK v3 install verification |
+| `release.yml` | tag `v*`, PR (release/openwrt paths), dispatch | Multi-arch static musl release tarballs + OpenWrt APK v3 packages & feeds (`aarch64`, `x86_64`, `armv7`) + `SHA256SUMS.txt` |
 | `blob-size-policy.yml` | workflow_call | 512 KB blob budget with allowlist |
 | `codeql.yml` | weekly schedule, dispatch | Advisory CodeQL analysis, outside the merge gate |
 
