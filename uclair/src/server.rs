@@ -519,22 +519,6 @@ async fn handle_request(
     if let Some(cgi_cfg) = &state.cgi
         && let Some(resolved) = cgi_cfg.resolve(req.uri().path())
     {
-        // 🛡️ Acquire the `max_requests` CGI slot BEFORE spawning the child, and
-        // reject oversize declared `Content-Length` immediately. The incoming
-        // HTTP body streams directly into child `stdin` (no 16 MiB buffering!).
-        let cgi_permit = match &state.cgi_permits {
-            Some(sem) => match Arc::clone(sem).try_acquire_owned() {
-                Ok(permit) => Some(permit),
-                Err(_) => {
-                    return text_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "503 Service Unavailable (max_requests reached)\n",
-                    );
-                }
-            },
-            None => None,
-        };
-
         let query = req.uri().query().unwrap_or("").to_string();
         let headers = req.headers().clone();
         if headers
@@ -545,6 +529,28 @@ async fn handle_request(
         {
             return text_response(StatusCode::PAYLOAD_TOO_LARGE, "413 Payload Too Large\n");
         }
+
+        // 🛡️ Queue excess CGI/ucode requests up to a bounded wait instead of
+        // immediately failing parallel LuCI RPCs with 503 when `max_requests`
+        // (stock OpenWrt default: 3) is saturated, matching `uhttpd`'s queue.
+        let cgi_permit = match &state.cgi_permits {
+            Some(sem) => {
+                let queue_timeout = cgi_cfg
+                    .script_timeout
+                    .unwrap_or(std::time::Duration::from_secs(30))
+                    .min(std::time::Duration::from_secs(30));
+                match tokio::time::timeout(queue_timeout, Arc::clone(sem).acquire_owned()).await {
+                    Ok(Ok(permit)) => Some(permit),
+                    Ok(Err(_)) | Err(_) => {
+                        return text_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "503 Service Unavailable (max_requests reached)\n",
+                        );
+                    }
+                }
+            }
+            None => None,
+        };
 
         let meta = CgiRequestMeta {
             method: &method,
@@ -1018,7 +1024,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn max_requests_rejects_excess_cgi_with_503() {
+    async fn max_requests_queues_then_times_out_with_503() {
         use std::os::unix::fs::PermissionsExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1036,12 +1042,57 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&script, perms).unwrap();
 
-        // Pre-exhaust the 1-slot semaphore to simulate an active CGI execution.
         let sem = Arc::new(Semaphore::new(1));
-        let _held = Arc::clone(&sem).try_acquire_owned().unwrap();
-
         let state = Arc::new(ListenerState {
             file_server: Arc::new(FileServer::serve_dir(&dir)),
+            cgi: Some(CgiConfig {
+                docroot: dir.clone(),
+                cgi_prefix: Some("/cgi-bin".into()),
+                ucode_prefixes: Vec::new(),
+                script_timeout: Some(std::time::Duration::from_millis(150)),
+            }),
+            ubus: None,
+            cgi_permits: Some(Arc::clone(&sem)),
+            redirect_https_port: None,
+            rfc1918_filter: false,
+            local_addr: "127.0.0.1:8080".parse().unwrap(),
+            is_tls: false,
+        });
+
+        let send_one = |st: Arc<ListenerState>| async move {
+            let listener = bind_tcp_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let (stream, peer) = listener.accept().await.unwrap();
+                let conn_local = stream.local_addr().unwrap_or(st.local_addr);
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        Ok::<_, std::convert::Infallible>(
+                            handle_request(req, &st, peer, conn_local).await,
+                        )
+                    }
+                });
+                let _ = AutoBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(
+                    b"GET /cgi-bin/ok.sh HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let mut out = String::new();
+            client.read_to_string(&mut out).await.unwrap();
+            let _ = srv.await;
+            out
+        };
+
+        // Case 1: slot freed within queue timeout -> queued request succeeds with 200.
+        let queue_state = Arc::new(ListenerState {
+            file_server: Arc::clone(&state.file_server),
             cgi: Some(CgiConfig {
                 docroot: dir.clone(),
                 cgi_prefix: Some("/cgi-bin".into()),
@@ -1049,43 +1100,25 @@ mod tests {
                 script_timeout: Some(std::time::Duration::from_secs(5)),
             }),
             ubus: None,
-            cgi_permits: Some(sem),
+            cgi_permits: Some(Arc::clone(&sem)),
             redirect_https_port: None,
             rfc1918_filter: false,
-            local_addr: "127.0.0.1:8080".parse().unwrap(),
+            local_addr: state.local_addr,
             is_tls: false,
         });
-
-        let listener = bind_tcp_listener("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let srv = tokio::spawn(async move {
-            let (stream, peer) = listener.accept().await.unwrap();
-            let conn_local = stream.local_addr().unwrap_or(state.local_addr);
-            let service = service_fn(move |req: Request<Incoming>| {
-                let st = Arc::clone(&state);
-                async move {
-                    Ok::<_, std::convert::Infallible>(
-                        handle_request(req, &st, peer, conn_local).await,
-                    )
-                }
-            });
-            let _ = AutoBuilder::new(TokioExecutor::new())
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+        let held = Arc::clone(&sem).try_acquire_owned().unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            drop(held);
         });
+        let queued_out = send_one(queue_state).await;
+        let _ = releaser.await;
+        assert!(queued_out.starts_with("HTTP/1.1 200 "), "{queued_out}");
 
-        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        client
-            .write_all(
-                b"GET /cgi-bin/ok.sh HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            )
-            .await
-            .unwrap();
-        let mut out = String::new();
-        client.read_to_string(&mut out).await.unwrap();
-        let _ = srv.await;
+        // Case 2: slot held past queue timeout -> fails closed with 503.
+        let _held = Arc::clone(&sem).try_acquire_owned().unwrap();
+        let timeout_out = send_one(Arc::clone(&state)).await;
         let _ = std::fs::remove_dir_all(&dir);
-
-        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+        assert!(timeout_out.starts_with("HTTP/1.1 503 "), "{timeout_out}");
     }
 }
