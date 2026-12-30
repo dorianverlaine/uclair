@@ -61,6 +61,10 @@ check: lint test
 # ✅ The exact gate CI runs for Rust changes.
 ci: check
 
+# 📦 Build an OpenWrt 25.12+ APK v3 package and packages.adb index from a static musl binary.
+openwrt-apk *args:
+    scripts/build-openwrt-apk.sh {{ args }}
+
 # 💽 Report build-cache disk usage against the repository budget.
 disk:
     df -h .

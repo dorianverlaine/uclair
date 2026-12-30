@@ -17,8 +17,9 @@
 > 🚧 **Heads up before you flash it on your grandma's router:** `uclair` is a
 > fast-moving work in progress. P0 (static/TLS/UCI), P1 (streaming CGI/ucode),
 > and P2 (hardened `/ubus`) are all ✅ shipped, tested in **real OpenWrt 25.12.1**
-> CI containers, and smoke-tested on a real **`AX3000T-AP`**. P3 (`procd` init
-> script + permanent `80`/`443` cutover) is up next. Check
+> CI containers, and smoke-tested on a real **`AX3000T-AP`**. P3 `procd`
+> init, `.apk` packaging, and one-command cutover/rollback tooling are in place;
+> live `80`/`443` router cutover verification is up next. Check
 > [docs/UCLAIR.md](docs/UCLAIR.md) and
 > [docs/plans/uhttpd-compat.md](docs/plans/uhttpd-compat.md) for the serious
 > grown-up charter.
@@ -142,12 +143,41 @@ verified 2 MiB streamed CGI download, direct **`UcodeBridge`** execution
 `/usr/share/ucode/luci/uhttpd.uc`), `GHSA-788h-w5m4-j5xv` deduplication,
 batch JSON-RPC, UCI staging, and `rpcd` ACL enforcement. 🧪
 
+## 📦 OpenWrt 25.12+ APK Package & `procd` Cutover
+
+Build an APK v3 package and `packages.adb` feed index from a static musl binary:
+
+```bash
+scripts/build-openwrt-apk.sh \
+  --bin target/aarch64-unknown-linux-musl/release/uclair \
+  --version 0.3.0-alpha.6 \
+  --index
+```
+
+The package installs `/usr/sbin/uclair`, `/etc/init.d/uclair` (`procd`), and
+`/usr/sbin/uclair-cutover` alongside `uhttpd` without stopping it or modifying
+`/etc/config/uhttpd`:
+
+```bash
+# Install from a local package or feed
+apk add --allow-untrusted ./uclair-0.3.0_alpha6-r1.apk
+
+# Inspect current service state
+uclair-cutover status
+
+# Validate /etc/config/uhttpd, switch 80/443 to uclair (auto-rollback on failure)
+uclair-cutover enable
+
+# Revert immediately to uhttpd
+uclair-cutover rollback
+```
+
 ## 🗺️ Roadmap
 
 - ✅ **P0**: Static file server + manual TLS (`/etc/uhttpd.crt` / `/etc/uhttpd.key`) + native `/etc/config/uhttpd` UCI reader on `hyper 1.12` + `tokio-rustls`.
 - ✅ **P1**: Streaming `/cgi-bin/*` + `ucode_prefix` LuCI handler + byte-for-byte LuCI login page parity.
 - ✅ **P2**: Hardened pure-Rust `/ubus` JSON-RPC 2.0 + `ubusd` wire client + live `openwrt-armsr:25.12.1` E2E CI gate + `AX3000T-AP` hardware canary.
-- 🔜 **P3**: OpenWrt `procd` init script (`/etc/init.d/uclair`), one-command rollback, and permanent `80`/`443` cutover.
+- 🚧 **P3**: OpenWrt APK v3 packaging (`scripts/build-openwrt-apk.sh`), `procd` init script (`/etc/init.d/uclair`), and `uclair-cutover` rollback helper are implemented; live router `80`/`443` cutover and reboot soak are still pending.
 
 ## 📚 Docs
 

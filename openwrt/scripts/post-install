@@ -1,0 +1,11 @@
+#!/bin/sh
+cat <<'EOF'
+uclair has been installed alongside uhttpd without changing active services.
+Check current state:
+  uclair-cutover status
+Validate configuration and switch ports 80/443 to uclair (with automatic rollback on failure):
+  uclair-cutover enable
+Revert to uhttpd at any time:
+  uclair-cutover rollback
+EOF
+exit 0

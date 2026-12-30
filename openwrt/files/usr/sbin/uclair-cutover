@@ -1,0 +1,124 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Dorian Verlaine
+
+# Safe P3 cutover and one-command rollback helper between uhttpd and uclair.
+
+set -eu
+
+UCLAIR_BIN="/usr/sbin/uclair"
+UCLAIR_INIT="/etc/init.d/uclair"
+UHTTPD_INIT="/etc/init.d/uhttpd"
+CONF="/etc/config/uhttpd"
+
+usage() {
+	echo "Usage: uclair-cutover {enable|rollback|status}" >&2
+	exit 2
+}
+
+is_enabled() {
+	local svc="$1"
+	if [ -x "$svc" ] && "$svc" enabled >/dev/null 2>&1; then
+		echo "enabled"
+	else
+		echo "disabled"
+	fi
+}
+
+is_running() {
+	local svc="$1"
+	local proc="$2"
+	if [ -x "$svc" ] && "$svc" running >/dev/null 2>&1; then
+		echo "running"
+	elif pidof "$proc" >/dev/null 2>&1; then
+		echo "running"
+	else
+		echo "stopped"
+	fi
+}
+
+wait_for_uclair() {
+	local attempts=10
+	local i=0
+	while [ "$i" -lt "$attempts" ]; do
+		if [ "$(is_running "$UCLAIR_INIT" "uclair")" = "running" ]; then
+			return 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+do_rollback() {
+	echo "Rolling back to uhttpd..."
+	if [ -x "$UCLAIR_INIT" ]; then
+		"$UCLAIR_INIT" stop >/dev/null 2>&1 || true
+		"$UCLAIR_INIT" disable >/dev/null 2>&1 || true
+	fi
+	if [ -x "$UHTTPD_INIT" ]; then
+		"$UHTTPD_INIT" enable
+		"$UHTTPD_INIT" start
+	else
+		echo "ERROR: $UHTTPD_INIT is missing or not executable." >&2
+		exit 1
+	fi
+	echo "Rollback complete: uhttpd enabled and started."
+}
+
+do_enable() {
+	if [ ! -x "$UCLAIR_BIN" ]; then
+		echo "ERROR: $UCLAIR_BIN is missing or not executable." >&2
+		exit 1
+	fi
+	if [ ! -x "$UCLAIR_INIT" ]; then
+		echo "ERROR: $UCLAIR_INIT is missing or not executable." >&2
+		exit 1
+	fi
+
+	echo "Validating $CONF before touching uhttpd..."
+	"$UCLAIR_BIN" validate "$CONF"
+
+	if [ -x "$UHTTPD_INIT" ]; then
+		echo "Stopping and disabling uhttpd..."
+		"$UHTTPD_INIT" stop >/dev/null 2>&1 || true
+		"$UHTTPD_INIT" disable >/dev/null 2>&1 || true
+	fi
+
+	echo "Enabling and starting uclair..."
+	"$UCLAIR_INIT" enable
+	if ! "$UCLAIR_INIT" start || ! wait_for_uclair; then
+		echo "ERROR: uclair failed to start; restoring uhttpd..." >&2
+		do_rollback
+		exit 1
+	fi
+
+	echo "Cutover complete: uclair is enabled and running."
+	echo "To revert at any time: uclair-cutover rollback"
+}
+
+do_status() {
+	if [ -x "$UCLAIR_BIN" ]; then
+		echo "uclair version: $("$UCLAIR_BIN" version)"
+	else
+		echo "uclair version: missing"
+	fi
+	echo "uclair: $(is_enabled "$UCLAIR_INIT"), $(is_running "$UCLAIR_INIT" "uclair")"
+	echo "uhttpd: $(is_enabled "$UHTTPD_INIT"), $(is_running "$UHTTPD_INIT" "uhttpd")"
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+	enable)
+		do_enable
+		;;
+	rollback)
+		do_rollback
+		;;
+	status)
+		do_status
+		;;
+	*)
+		usage
+		;;
+esac

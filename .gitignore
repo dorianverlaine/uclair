@@ -105,3 +105,6 @@ verification/
 
 # Agent worktrees are scratch copies, not repository content.
 .worktrees/
+
+# OpenWrt APK packaging output
+/dist/
